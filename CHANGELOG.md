@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New chat composer. Enter during a reply queues the message instead of stopping the reply; Esc or the stop button
+  stops it. Each chat keeps its own unsent draft, and the **Think** control is now the **Reasoning** menu.
+
 ## 1.0.0
 
 First public release.

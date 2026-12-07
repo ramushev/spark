@@ -46,7 +46,7 @@ The full reference, including errors, authentication and unsupported endpoints, 
 | `POST /v1/messages` | Send Anthropic Messages requests to a model using the main engine. |
 | `GET /health` | Check readiness. The server reports a successful status when a model is loaded. |
 
-Qwen4 supports the browser's **Think** menu and the chat API's `reasoning_effort` field. Reasoning controls, image input, tool calls and parallel requests depend on the model's implementation. [Qwen4 support](MODELS.md#qwen4) · [Request fields, streaming and limits](reference/runtime-options.md#server-api) · [Browser MCP tools](reference/runtime-options.md#tools-mcp)
+Qwen4 supports the browser's **Reasoning** menu and the chat API's `reasoning_effort` field. Reasoning controls, image input, tool calls and parallel requests depend on the model's implementation. [Qwen4 support](MODELS.md#qwen4) · [Request fields, streaming and limits](reference/runtime-options.md#server-api) · [Browser MCP tools](reference/runtime-options.md#tools-mcp)
 
 ## Flags and presets
 

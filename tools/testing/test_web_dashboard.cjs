@@ -145,7 +145,7 @@ test('chat requests send the selected effort with a consistent thinking switch a
   const request = reply.match(/body: JSON\.stringify\((\{[\s\S]*?\n    })\)/)[1];
   Object.assign(sandbox, {
     sys: 'Be concise.', history: [{ role: 'user', content: 'Hello' }],
-    sampling: { temperature: 0.7, max_tokens: 4096 },
+    sampling: { temperature: 0.7, max_tokens: 4096 }, opts: {},
     ts: { defs: [{ type: 'function', function: { name: 'test_tool' } }] },
   });
   for (const level of ['off', 'low', 'high', 'xhigh']) {
@@ -787,7 +787,7 @@ test('a still-open chat stream updates sidebar speed before its final usage even
       request = JSON.parse(options.body);
       return { ok: true, body: { getReader: () => ({ read: () => new Promise(resolve => reads.push(resolve)) }) } };
     },
-    show() {}, save() {}, list() {}, stats() {}, wire: () => [], headers: () => ({}),
+    show() {}, save() {}, list() {}, stats() {}, composer() {}, drainQueue() {}, wire: () => [], headers: () => ({}),
     sampler: () => ({}), thinkingOptions: () => ({}), ic: () => '', status() {},
     num: n => String(n), secs: s => s + ' s', ago: () => 'just now', dl: rows => JSON.stringify(rows),
   };
@@ -796,7 +796,7 @@ test('a still-open chat stream updates sidebar speed before its final usage even
     vm.runInContext(html.match(new RegExp('function ' + name + '\\([^]*?\\n}'))[0], sandbox);
   }
   sandbox.chatDetails = () => sandbox.replyDetails();
-  vm.runInContext(html.slice(html.indexOf('async function reply('), html.indexOf('\nfunction send(text)')), sandbox);
+  vm.runInContext(html.slice(html.indexOf('async function reply('), html.indexOf('\nfunction drainQueue(')), sandbox);
   let completed = false;
   const running = sandbox.reply(false).then(() => { completed = true; });
   const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -1173,4 +1173,96 @@ test('Monitor lists the latest requests newest first and the state chip follows 
   assert.equal(root.querySelector('#dash-requests-empty').hidden, false);
   fresh.update(null, true, true);
   assert.equal(root.querySelector('#dash-state').className, 'chip bad');
+});
+
+// The page's own reply, send, queue and draft code against stand-in elements and a stream the test ends by hand.
+function composerEnv() {
+  const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
+  const element = () => ({
+    value: '', hidden: false, checked: false, textContent: '', title: '', style: { setProperty() {} }, attrs: {}, children: [],
+    scrollHeight: 0, scrollTop: 0, clientHeight: 0, offsetHeight: 0,
+    classList: { add() {}, toggle() {} }, setAttribute(k, v) { this.attrs[k] = v; }, focus() {},
+    append(...c) { this.children.push(...c); }, replaceChildren(...c) { this.children = c; },
+    querySelector: () => null, lastElementChild: { querySelector: () => ({ remove() {}, isConnected: false }) },
+  });
+  const nodes = new Map(), $ = id => nodes.get(id) || nodes.set(id, element()).get(id);
+  $('effort').value = 'low';
+  $('effort').options = ['off', 'low', 'high', 'xhigh'].map(value => ({ value, textContent: value }));
+  const requests = [];
+  const sandbox = {
+    $, cur: null, chats: [], busy: null, liveReply: null, nextSystem: '', AbortController, TextDecoder, performance,
+    el: () => element(), act: (icon, label, title) => Object.assign(element(), { title: title || label }),
+    ResizeObserver: class { observe() {} },
+    fetch: async (_, { body, signal }) => {
+      let end;
+      const chunk = new Promise((resolve, reject) => {
+        end = reason => resolve({ done: false, value: new TextEncoder().encode(`data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"${reason}"}]}\n\n`) });
+        signal.addEventListener('abort', () => reject(Object.assign(new Error('aborted'), { name: 'AbortError' })));
+      });
+      requests.push({ body: JSON.parse(body), end });
+      let read = false;
+      return { ok: true, body: { getReader: () => ({ read: () => read ? Promise.resolve({ done: true }) : (read = true, chunk) }) } };
+    },
+    thinkingOptions: (effort = $('effort').value) => ({ reasoning_effort: effort }),
+    setThinkingEffort: value => { $('effort').value = value; },
+    toolset: () => ({ defs: [{ type: 'function', function: { name: 't' } }], by: {} }),
+    wire: msgs => msgs.map(m => ({ role: m.role, content: m.content })),
+    headers: () => ({}), sampler: () => ({}), save() {}, list() {}, stats() {}, status() {}, chatDetails() {}, body() {}, ic: () => '',
+  };
+  sandbox.show = () => sandbox.composer();
+  vm.createContext(sandbox);
+  vm.runInContext(html.slice(html.indexOf('let pendingImages ='), html.indexOf('function addImage(')), sandbox);
+  vm.runInContext(html.slice(html.indexOf('async function reply('), html.indexOf("// Models: the server's models folder")), sandbox);
+  const flush = () => new Promise(resolve => setImmediate(resolve));
+  const key = (name, extra = {}) => $('input').onkeydown({ key: name, preventDefault() {}, ...extra });
+  $('form').requestSubmit = () => $('form').onsubmit({ preventDefault() {} });
+  const enter = async text => { $('input').value = text; key('Enter'); await flush(); };
+  const users = () => [...sandbox.cur.msgs.filter(m => m.role === 'user').map(m => m.content)];   // copied out of the vm's realm
+  const queued = () => $('queue').children.map(row => row.children[0].textContent);
+  return { sandbox, $, requests, flush, key, enter, users, queued };
+}
+
+test('Enter during a reply queues the message with its own reasoning and tools, then sends it', async () => {
+  const { $, requests, flush, enter, users, queued, sandbox } = composerEnv();
+  await enter('first');
+  assert.equal($('halt').hidden, false);
+  assert.equal($('send').attrs['aria-label'], 'Add to queue');
+  $('effort').value = 'high'; $('tools').checked = true;
+  await enter('second');
+  $('effort').value = 'off'; $('tools').checked = false;
+  assert.equal(requests.length, 1);
+  assert.ok(sandbox.busy && !sandbox.busy.signal.aborted, 'the running reply goes on');
+  assert.deepEqual(queued(), ['second']);
+  assert.equal($('input').value, '');
+  requests[0].end('stop'); await flush(); await flush();
+  assert.deepEqual(users(), ['first', 'second']);
+  assert.equal(requests[1].body.reasoning_effort, 'high');
+  assert.equal(requests[1].body.tools.length, 1);
+  assert.deepEqual(queued(), []);
+});
+
+test('a stopped or cut reply keeps the queue until Send now', async () => {
+  for (const stop of [env => env.key('Escape'), env => env.$('halt').onclick(), env => env.requests[0].end('length')]) {
+    const env = composerEnv();
+    await env.enter('first'); await env.enter('second');
+    stop(env); await env.flush(); await env.flush();
+    assert.equal(env.requests.length, 1);
+    assert.deepEqual(env.queued(), ['second']);
+    assert.equal(env.$('halt').hidden, true);
+    env.$('queue').children[0].children.find(c => c.title === 'Send now').onclick(); await env.flush();
+    assert.deepEqual(env.users(), ['first', 'second']);
+    assert.deepEqual(env.queued(), []);
+  }
+});
+
+test('each chat keeps its own unsent draft', () => {
+  const { sandbox, $ } = composerEnv();
+  const a = { id: 'a', msgs: [] }, b = { id: 'b', msgs: [] };
+  const open = (chat, typed) => { sandbox.cur = chat; sandbox.composer(); if (typed !== undefined) $('input').value = typed; };
+  open(a, 'for a'); open(b);
+  assert.equal($('input').value, '');
+  $('input').value = 'for b';
+  open(a); assert.equal($('input').value, 'for a');
+  open(null); assert.equal($('input').value, '');
+  open(b); assert.equal($('input').value, 'for b');
 });

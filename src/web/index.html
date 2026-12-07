@@ -119,7 +119,7 @@ input, select, textarea { background: var(--bg); border: 1px solid var(--line); 
 .item:hover button, .item.on button, .item button:focus-visible { opacity: 1; }
 
 /* Conversation */
-#main { display: flex; flex-direction: column; min-height: 0; min-width: 0; container-type: inline-size; }
+#main { display: flex; flex-direction: column; min-height: 0; min-width: 0; container-type: inline-size; position: relative; }
 #top { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
 #top .ghost { padding: 4px; }
 #menu { display: none; }
@@ -168,22 +168,31 @@ details.think div { white-space: pre-wrap; }
 .meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .caret::after { content: ""; display: inline-block; width: 1ch; height: 1.1em; margin-left: 2px; vertical-align: text-bottom; background: var(--accent); animation: blink 1s steps(2) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
-#form { padding: 8px 20px 10px; }
-.box { max-width: 760px; margin: 0 auto; background: var(--surface); border: 1px solid var(--line); border-radius: 2px; padding: 8px 8px 6px 12px; }
+/* The composer floats over the conversation, so growing it does not move the text behind it. */
+#form { position: absolute; left: 0; right: 0; bottom: 0; padding: 8px 20px 10px; pointer-events: none; }
+#form > * { pointer-events: auto; }
+.box, #queue, #hint { max-width: 760px; margin-inline: auto; }
+.box { background: var(--surface); border: 1px solid var(--line); border-radius: 2px; padding: 8px; }
 .box:focus-within { border-color: var(--accent); }
-.line { display: flex; gap: 1ch; }
-.line > span { color: var(--accent); padding: 2px 0; }
 #input { border: 0; background: none; padding: 2px 0; resize: none; max-height: 40vh; display: block; }
 #input:focus-visible { outline: none; }
+#latest { position: absolute; left: 50%; bottom: 100%; transform: translateX(-50%); }
+#queue { display: flex; flex-direction: column; gap: 6px; max-height: 24vh; overflow-y: auto; margin-bottom: 8px; }
+.queued { display: flex; flex: none; align-items: center; gap: 8px; }
+.qtext { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.qnote { color: var(--muted); font-size: 12px; white-space: nowrap; }
+#hint { margin-block: 6px 0; font-size: 12px; text-align: center; color: var(--muted); }
 .tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
-.tools label { display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; padding: 2px 8px; border: 1px solid var(--line); border-radius: 2px; }
+.tools label { position: relative; display: flex; align-items: center; color: var(--muted); cursor: pointer; padding: 2px 8px; border: 1px solid var(--line); border-radius: 2px; }
 .tools label:has(input:checked) { color: var(--accent); border-color: var(--accent); }
-.tools input { width: auto; margin: 0; accent-color: var(--accent); }
-.thinking-control { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-.thinking-control .drop { flex: none; width: 126px; }
-.thinking-control .droplist { top: auto; bottom: calc(100% + 2px); }
-.thinking-control:has(option:checked:not([value="off"])) .dropbtn { color: var(--accent); border-color: var(--accent); }
-.tools .hint { flex: 1; color: var(--muted); text-align: right; }
+.tools label:has(:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.tools label input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.reasoning .drop { flex: none; }
+.reasoning .dropbtn span::before { content: "Reasoning: "; color: var(--muted); }
+.reasoning .droplist { top: auto; bottom: calc(100% + 8px); width: min(270px, 80vw); }
+.reasoning .droplist button { flex-direction: column; align-items: flex-start; gap: 0; }
+.reasoning .droplist small { color: var(--muted); font-size: 12px; }
+.reasoning:has(option:checked:not([value="off"])) .dropbtn { color: var(--accent); border-color: var(--accent); }
 .tcall { margin: 6px 0; border: 1px solid var(--line); border-radius: 2px; font-size: 12px; }
 .tcall summary { padding: 4px 8px; cursor: pointer; color: var(--muted); }
 .tcall.bad summary { color: var(--bad); }
@@ -192,7 +201,8 @@ details.think div { white-space: pre-wrap; }
 #mcplist .srv label { display: flex; gap: 6px; align-items: baseline; }
 #mcplist .srv .t { margin-left: 22px; color: var(--muted); }
 #mcplist input { width: auto; }
-#send { min-width: 64px; margin-left: auto; }
+#halt, #send { margin-left: auto; }
+#halt:not([hidden]) + #send { margin-left: 0; }
 #preview { display: flex; gap: 8px; flex-wrap: wrap; padding: 6px 0 2px; }
 #preview[hidden] { display: none; }
 .thumb { position: relative; width: 64px; height: 64px; }
@@ -296,7 +306,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
   body:not(.showside) #side { display: none; }
   #chat { padding: 12px 12px 8px; }
   #form { padding: 8px 12px 10px; }
-  .wide, .tools .hint { display: none; }
+  .wide, .qnote, #hint { display: none; }
   .umsg .meta { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
@@ -510,7 +520,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
           <p class="note">Chat instructions override this default.</p>
           <div class="row">
             <div><label for="maxtok">Reply limit (tokens)</label><input id="maxtok" type="number" min="1" step="1" value="4096"></div>
-            <div><label for="default-effort">Thinking effort</label><select id="default-effort"></select></div>
+            <div><label for="default-effort">Reasoning effort</label><select id="default-effort"></select></div>
           </div>
         </section>
         <details class="settings-group">
@@ -579,15 +589,16 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
   </section>
   <div id="chat"><p id="chat-empty">Start a conversation</p><div id="msgs"></div></div>
   <form id="form">
+    <button id="latest" type="button" hidden>Jump to latest</button>
+    <div id="queue" role="group" aria-label="Queued messages" hidden></div>
     <div class="box">
-      <div class="line"><span aria-hidden="true">&gt;</span><textarea id="input" rows="1" placeholder="Message" aria-label="Message"></textarea></div>
       <div id="preview" hidden></div>
+      <textarea id="input" rows="1" placeholder="Message Spark" aria-label="Message"></textarea>
       <div class="tools">
-        <button id="attach" type="button" title="Attach an image" data-ic="image">Image</button>
+        <button id="attach" type="button" title="Attach an image" aria-label="Attach an image" data-ic="plus"></button>
         <input id="file" type="file" accept="image/*" hidden>
-        <div class="thinking-control" title="Thinking effort applies to the next reply on supported models.">
-          <span>Think</span>
-          <select id="effort" aria-label="Thinking effort">
+        <div class="reasoning" title="Reasoning effort applies to the next message on supported models.">
+          <select id="effort" aria-label="Reasoning effort">
             <option value="off">Off</option>
             <option value="low">Low</option>
             <option value="high">High</option>
@@ -595,10 +606,11 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
           </select>
         </div>
         <label id="toolsl" hidden title="Use enabled MCP tools in the next reply."><input id="tools" type="checkbox"><span id="toolsn">Tools</span></label>
-        <span class="hint">Enter sends, Shift+Enter adds a line</span>
-        <button id="send" class="primary" type="submit" data-ic="send">Send</button>
+        <button id="halt" type="button" title="Stop the reply (Esc)" aria-label="Stop the reply" data-ic="stop" hidden></button>
+        <button id="send" class="primary" type="submit" title="Send" aria-label="Send" data-ic="arrow"></button>
       </div>
     </div>
+    <p id="hint">Enter sends, Shift+Enter adds a line</p>
   </form>
 </div>
 
@@ -686,6 +698,7 @@ const IC = {
   regen: '<path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7"/>', cont: '<path d="M5 5l9 7-9 7zM19 5v14"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
   sliders: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', prompt: '<path d="M5 8l4 4-4 4M12 16h7"/>',
   image: '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M3 17l5-5 4 4 3-3 6 6"/>', send: '<path d="M5 12h14M13 6l6 6-6 6"/>', stop: '<rect x="7" y="7" width="10" height="10"/>',
+  arrow: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   down: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', up: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>', search: '<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',
 };
 const ic = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${IC[n]}</svg>`;
@@ -727,6 +740,7 @@ const SHOW = { temp: v => v ? v.toFixed(2) : '0 (greedy)', topp: v => v ? v.toFi
 const setv = (id, v) => { $(id).value = $(id).type === 'range' && v === '' ? 0 : v; if (SHOW[id]) $(id + '-o').textContent = SHOW[id](Number($(id).value)); };
 for (const id of ['system', 'temp', 'maxtok', 'topp', 'topk', 'seed', 'stop', 'key']) { setv(id, store.get(id, $(id).value)); $(id).addEventListener('input', () => { store.set(id, $(id).value); setv(id, $(id).value); }); }
 const THINKING_EFFORTS = ['off', 'low', 'high', 'xhigh'];
+const EFFORT_ABOUT = { off: 'Answer straight away', low: 'A short pass first', high: 'Slower, more careful', xhigh: 'Slowest, for hard problems' };
 function savedThinkingEffort() {
   const saved = store.get('reasoning_effort', '');
   return THINKING_EFFORTS.includes(saved) ? saved : store.get('think', '0') === '1' ? 'high' : 'off';
@@ -738,11 +752,10 @@ function setThinkingEffort(value, save = true) {
   $('effort').sync();
   if (save) store.set('reasoning_effort', value);
 }
-drop($('effort'));
+drop($('effort'), o => `<b>${esc(o.textContent)}</b><small>${EFFORT_ABOUT[o.value]}</small>`);
 setThinkingEffort(savedThinkingEffort(), false);
 for (const id of ['effort', 'default-effort']) $(id).onchange = () => setThinkingEffort($(id).value);
-function thinkingOptions() {
-  const effort = $('effort').value;
+function thinkingOptions(effort = $('effort').value) {
   // `none` is accepted by Qwen4 and the other effort-aware model families.
   return { reasoning_effort: effort === 'off' ? 'none' : effort, chat_template_kwargs: { enable_thinking: effort !== 'off' } };
 }
@@ -972,6 +985,55 @@ function renderPreview() {
     return d;
   }));
   p.hidden = !pendingImages.length;
+  ready();
+}
+
+// Per chat, for as long as the page is open: what is typed but not sent, and the messages waiting for the running
+// reply to end. A waiting message keeps the reasoning level and tools it was written with.
+const drafts = new Map(), queues = new Map();
+let draftOf = cur?.id || '';
+function grow() { const i = $('input'); i.style.height = ''; if (i.scrollHeight) i.style.height = i.scrollHeight + 'px'; }
+function ready() { $('send').classList.toggle('ready', !!($('input').value.trim() || pendingImages.length)); }
+function latestMark() { const ch = $('chat'); $('latest').hidden = ch.scrollHeight - ch.scrollTop - ch.clientHeight < 160; }
+// Redraws what depends on which chat is open and whether a reply is running.
+function composer() {
+  const key = cur?.id || '';
+  if (key !== draftOf) {
+    drafts.set(draftOf, { text: $('input').value, images: pendingImages });
+    const d = drafts.get(key) || { text: '', images: [] };
+    draftOf = key; $('input').value = d.text; pendingImages = d.images; renderPreview(); grow();
+  }
+  const label = busy ? 'Add to queue' : 'Send';
+  $('send').title = label; $('send').setAttribute('aria-label', label);
+  $('halt').hidden = !busy;
+  $('input').placeholder = busy ? 'Write the next message' : 'Message Spark';
+  $('hint').textContent = busy ? 'Enter adds to the queue, Esc stops the reply' : 'Enter sends, Shift+Enter adds a line';
+  renderQueue(); ready(); latestMark();
+}
+function renderQueue() {
+  const q = (cur && queues.get(cur.id)) || [];
+  $('queue').hidden = !q.length;
+  $('queue').replaceChildren(...q.map((item, i) => {
+    const row = el('div', 'queued'), text = el('span', 'qtext'), note = el('span', 'qnote');
+    const take = () => { q.splice(i, 1); renderQueue(); };
+    text.textContent = item.text || 'Image';
+    note.textContent = ['Queued', 'reasoning ' + [...$('effort').options].find(o => o.value === item.effort).textContent.toLowerCase(),
+      item.images.length && `${item.images.length} image${item.images.length > 1 ? 's' : ''}`].filter(Boolean).join(' · ');
+    row.append(text, note);
+    // Left over after a stopped, cut or failed reply: nothing sends it on its own.
+    if (!busy) { const now = act('send', 'Send now'); now.onclick = () => { if (busy) return; take(); send(item); }; row.append(now); }
+    const change = act('edit', '', 'Edit queued message'), remove = act('trash', '', 'Remove queued message');
+    change.onclick = () => {
+      take();
+      $('input').value = [item.text, $('input').value].filter(Boolean).join('\n');
+      pendingImages = item.images.concat(pendingImages).slice(0, 4);
+      setThinkingEffort(item.effort); $('tools').checked = item.tools;
+      renderPreview(); grow(); $('input').focus();
+    };
+    remove.classList.add('danger'); remove.onclick = take;
+    row.append(change, remove);
+    return row;
+  }));
 }
 function addImage(url) {
   if (pendingImages.length >= 4) { status('At most 4 images per message', true); return; }
@@ -1131,7 +1193,7 @@ document.addEventListener('click', e => {
 // Thinking is shown folded above the answer.
 function body(node, m, live) {
   const thinking = live && !m.content;
-  const label = thinking ? 'Thinking…' : m.thinkS ? `Thought ${secs(m.thinkS)}` : 'Thought';
+  const label = thinking ? 'Reasoning…' : m.thinkS ? `Reasoned for ${secs(m.thinkS)}` : 'Reasoning';
   const think = m.think ? `<details class="think"${thinking ? ' open' : ''}><summary>${label}</summary><div>${esc(m.think)}</div></details>` : '';
   node.innerHTML = think + md(m.content);
   if (!live) return;
@@ -1179,6 +1241,7 @@ function show() {
   box.replaceChildren();
   const empty = !cur || !cur.msgs.length;
   $('chat-empty').hidden = !empty;
+  composer();
   if (empty) return;
   cur.msgs.forEach((m, i) => {
     if (m.role === 'user') {
@@ -1203,7 +1266,7 @@ function show() {
   });
   $('chat').scrollTop = $('chat').scrollHeight;
 }
-$('new').onclick = () => { if (busy) busy.abort(); cur = null; pendingImages = []; renderPreview(); save(); show(); $('input').focus(); document.body.classList.remove('showside'); };
+$('new').onclick = () => { if (busy) busy.abort(); cur = null; save(); show(); $('input').focus(); document.body.classList.remove('showside'); };
 
 // Asks for a reply to the chat. `cont` continues the last reply instead: the server takes an assistant message at the
 // end of the request as the start of its answer and returns only the new text.
@@ -1222,18 +1285,18 @@ function wire(msgs, open) {
   });
 }
 // `round` counts the tool rounds of this reply: after the model's tool calls ran, `reply` asks again with the results.
-async function reply(cont, round = 0) {
+async function reply(cont, round = 0, opts = {}) {
   const chat = cur, sys = chat.system?.trim() || $('system').value.trim();
   const m = cont ? chat.msgs.at(-1) : { role: 'assistant', content: '', think: '' };
   if (cont) m.content = m.content.trimEnd();
-  const history = wire(chat.msgs, m), ts = !cont && $('tools').checked ? toolset() : { defs: [], by: {} };
+  const history = wire(chat.msgs, m), ts = !cont && (opts.tools ?? $('tools').checked) ? toolset() : { defs: [], by: {} };
   if (!cont) chat.msgs.push(m);
   show();
   const b = $('msgs').lastElementChild.querySelector('.body');
   $('msgs').lastElementChild.querySelector('.meta')?.remove();
   if (cont) body(b, m, true); else b.innerHTML = '<span class="caret"></span>';
   busy = new AbortController();
-  $('send').innerHTML = ic('stop') + 'Stop';
+  composer();
   let usage = null, timings = null, tr = 0, t1 = 0, n = 0, err = null, finish = 'abort';
   const t0 = performance.now();
   const sampling = sampler();
@@ -1243,7 +1306,7 @@ async function reply(cont, round = 0) {
     const r = await fetch('/v1/chat/completions', { method: 'POST', headers: headers(), signal: busy.signal, body: JSON.stringify({
       messages: sys ? [{ role: 'system', content: sys }, ...history] : history,
       stream: true, stream_options: { include_usage: true, include_progress: true }, ...sampling,
-      ...thinkingOptions(), ...(ts.defs.length ? { tools: ts.defs } : {}),
+      ...thinkingOptions(opts.effort), ...(ts.defs.length ? { tools: ts.defs } : {}),
     }) });
     if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || r.statusText); }
     const rd = r.body.getReader(), dec = new TextDecoder();
@@ -1283,7 +1346,7 @@ async function reply(cont, round = 0) {
         if (live.ttft_ms == null && (tr || t1)) { live.ttft_ms = (tr || t1) - t0; chatDetails(); }
         if (chat === cur && b.isConnected) {
           body(b, m, true);
-          status(t1 ? `Writing… ${n} tokens` : 'Thinking…');
+          status(t1 ? `Writing… ${n} tokens` : 'Reasoning…');
           const ch = $('chat'); if (ch.scrollHeight - ch.scrollTop - ch.clientHeight < 160) ch.scrollTop = ch.scrollHeight;
         }
       }
@@ -1291,7 +1354,7 @@ async function reply(cont, round = 0) {
   } catch (e) { if (e.name !== 'AbortError') err = e.message; }
   busy = null;
   if (liveReply === live) liveReply = null;
-  $('send').innerHTML = ic('send') + 'Send';
+  composer();
   const why = err === 'no model loaded' ? 'No model is loaded. Pick one in the list at the top.' : err === 'Failed to fetch' ? 'The server is not reachable. Is Spark still running?' : 'The server answered: ' + err;
   status(err ? why : '', !!err);
   const first = tr || t1;
@@ -1320,7 +1383,7 @@ async function reply(cont, round = 0) {
     else if (round >= max) status(`Stopped after ${max} tool rounds. Raise the limit in Tools settings.`, true);
     else {
       busy = new AbortController();
-      $('send').innerHTML = ic('stop') + 'Stop';
+      composer();
       for (const c of m.calls) {
         const at = ts.by[c.name];
         let content, bad = true;
@@ -1342,7 +1405,7 @@ async function reply(cont, round = 0) {
       }
       again = results.length === m.calls.length && !busy.signal.aborted;
       busy = null;
-      $('send').innerHTML = ic('send') + 'Send';
+      composer();
       status('');
       if (again) chat.msgs.push(...results);
     }
@@ -1355,18 +1418,21 @@ async function reply(cont, round = 0) {
   save();
   if (chat === cur) show(); else list();
   stats();
-  if (again) return reply(false, round + 1);
+  if (again) return reply(false, round + 1, opts);
+  if (m.finish === 'stop') drainQueue(chat);
 }
-function send(text) {
+function drainQueue(chat) {
+  const q = chat === cur && queues.get(chat.id);
+  if (q?.length && !busy) send(q.shift());
+}
+function send(item) {
   if (busy) return;
-  const images = pendingImages.splice(0);
-  renderPreview();
-  if (!text && !images.length) return;
+  const { text, images } = item;
   if (!cur) { cur = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: text.slice(0, 60) || 'Image', at: Date.now(), system: nextSystem, msgs: [] }; nextSystem = ''; chats.push(cur); }
   cur.msgs.push({ role: 'user', content: text, images });
   cur.at = Date.now();
   save();
-  reply();
+  reply(false, 0, item);
 }
 function regenerate() {
   if (busy || !cur) return;
@@ -1375,14 +1441,31 @@ function regenerate() {
 }
 $('form').onsubmit = e => {
   e.preventDefault();
-  if (busy) { busy.abort(); return; }
-  const t = $('input').value.trim();
-  if (!t && !pendingImages.length) return;
-  $('input').value = ''; $('input').style.height = '';
-  send(t);
+  const text = $('input').value.trim();
+  if (!text && !pendingImages.length || busy && !cur) return;
+  const item = { text, images: pendingImages.splice(0), effort: $('effort').value, tools: $('tools').checked };
+  $('input').value = ''; grow(); renderPreview();
+  if (!busy) return send(item);
+  if (!queues.has(cur.id)) queues.set(cur.id, []);
+  queues.get(cur.id).push(item);
+  renderQueue();
 };
-$('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('form').requestSubmit(); } };
-$('input').oninput = () => { $('input').style.height = ''; $('input').style.height = $('input').scrollHeight + 'px'; };
+$('input').onkeydown = e => {
+  if (e.isComposing) return;
+  if (e.key === 'Escape' && busy) { e.preventDefault(); busy.abort(); }
+  else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); $('form').requestSubmit(); }
+};
+$('input').oninput = () => { grow(); ready(); };
+$('halt').onclick = () => { busy?.abort(); $('input').focus(); };
+$('latest').onclick = () => { $('chat').scrollTop = $('chat').scrollHeight; };
+$('chat').onscroll = latestMark;
+// The conversation keeps as much room below its last line as the floating composer takes.
+new ResizeObserver(() => {
+  const ch = $('chat'), atEnd = ch.scrollHeight - ch.scrollTop - ch.clientHeight < 40;
+  $('main').style.setProperty('--dock', $('form').offsetHeight + 'px');
+  if (atEnd) ch.scrollTop = ch.scrollHeight;
+  latestMark();
+}).observe($('form'));
 
 // Models: the server's models folder; picking one loads it (the request returns once loaded).
 // What a model file name says: parameter count, mixture of experts, quantization.

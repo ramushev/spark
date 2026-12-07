@@ -82,7 +82,7 @@ progress { height: 8px; border-radius: 99px; }
 #top select, #top .dropbtn { min-height: 34px; }
 #status { font-size: 12px; color: var(--muted); }
 #status:not(.bad) { color: var(--accent); }
-#chat { padding: 28px 24px 12px; }
+#chat { padding: 28px 24px var(--dock, 150px); }
 #chat-empty { font: 500 20px/1.4 var(--sans); color: var(--muted); }
 #msgs { max-width: 800px; gap: 22px; }
 
@@ -114,18 +114,26 @@ details.think[open] summary { margin-bottom: 8px; }
 .tcall pre { border-top: 1px solid var(--line); background: var(--bg); font-size: 12px; }
 .meta { gap: 4px 10px; font-size: 12px; }
 
-#form { padding: 8px 24px 20px; }
-.box { max-width: 800px; padding: 12px 14px 10px; border-radius: 14px; background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
-.box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 8px 24px rgba(0, 0, 0, .25); }
-.line > span { display: none; }
-#input { padding: 2px 0; font-size: 14px; line-height: 1.55; }
+#form { padding: 24px 24px 10px; background: linear-gradient(transparent, var(--bg) 48px); }
+.box, #queue, #hint { max-width: 800px; }
+.box { padding: 10px; border-radius: 26px; box-shadow: 0 12px 32px rgba(0, 0, 0, .35); }
+.box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 12px 32px rgba(0, 0, 0, .35); }
+#input, #input:hover, #input:focus-visible { padding: 6px 10px 10px; font-size: 15px; line-height: 1.55; box-shadow: none; }
 #input::placeholder { color: var(--muted); }
-.tools { gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); }
-.tools label { border-radius: 99px; padding: 3px 12px; background: var(--bg); }
+.tools { margin-top: 0; }
+.tools button, .tools label { min-height: 36px; border-radius: 99px; background: transparent; }
+.tools label { padding: 0 14px; }
 .tools label:has(input:checked) { background: var(--accent-soft); }
-.thinking-control .dropbtn { border-radius: 99px; min-height: 28px; }
-.tools .hint { font-size: 12px; }
-#send { min-width: 76px; border-radius: 10px; }
+.tools button .icon { width: 18px; height: 18px; }
+#attach, #halt, #send { width: 36px; padding: 0; }
+#attach { color: var(--muted); }
+#halt { color: var(--bad); border-color: var(--bad); }
+#send, #send:hover:not(:disabled) { background: var(--accent); }
+#send:not(.ready), #send:not(.ready):hover:not(:disabled) { background: var(--raised); border-color: var(--line); color: var(--muted); }
+.reasoning .droplist { border-radius: 16px; padding: 6px; }
+.reasoning .droplist button { min-height: 48px; border-radius: 10px; }
+.queued { padding: 4px 8px 4px 14px; border: 1px solid var(--line); border-radius: 14px; background: var(--surface); }
+#latest { border-radius: 99px; background: var(--raised); }
 .thumb img { border-radius: var(--r); }
 
 /* Turn receipt: the details panel becomes stacked cards */
@@ -145,8 +153,8 @@ dd { text-align: right; }
   body.details-pinned #panel section { border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 14px; margin: 0; flex: 0 0 240px; }
 }
 @media (max-width: 760px) {
-  #chat { padding: 16px 12px 8px; }
-  #form { padding: 8px 12px 12px; }
+  #chat { padding: 16px 12px var(--dock, 130px); }
+  #form { padding: 20px 10px 10px; }
   .u { max-width: 90%; }
   .a { padding-left: 0; }
   .a::before { display: none; }
