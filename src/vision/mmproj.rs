@@ -1,0 +1,316 @@
+//! CLIP/mmproj GGUF loading. A projector file is a separate GGUF with `general.architecture=clip`,
+//! `general.type=mmproj`, and a `clip.projector_type` naming the graph.
+
+use crate::gguf::{Gguf, Value};
+use crate::quant::GgmlType;
+use crate::weights::Tensor;
+use anyhow::Context;
+use std::path::Path;
+
+/// The projector graph named by `clip.projector_type`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectorKind {
+    Qwen3Vl,
+    Gemma4V,
+    Gemma4Uv,
+    Glm4V,
+    Inkling2V,
+}
+
+impl ProjectorKind {
+    pub fn from_name(s: &str) -> Option<Self> {
+        Some(match s {
+            "qwen3vl_merger" => Self::Qwen3Vl,
+            "gemma4v" => Self::Gemma4V,
+            "gemma4uv" => Self::Gemma4Uv,
+            "glm4v" => Self::Glm4V,
+            "inkling2v" => Self::Inkling2V,
+            _ => return None,
+        })
+    }
+}
+
+/// Activation of the vision FFN (`clip.use_gelu` / `clip.use_silu`, default quick GELU).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FfnKind {
+    Gelu,
+    GeluErf,
+    GeluQuick,
+    Silu,
+}
+
+#[derive(Clone, Debug)]
+pub struct ClipConfig {
+    pub kind: ProjectorKind,
+    pub ffn: FfnKind,
+    pub rope_theta: f32,
+    pub projector_type: String,
+    pub n_embd: usize,
+    pub n_head: usize,
+    pub d_head: usize,
+    pub n_layer: usize,
+    pub n_ff: usize,
+    pub patch_size: usize,
+    pub n_merge: usize,
+    pub eps: f32,
+    pub projection_dim: usize,
+    pub image_mean: [f32; 3],
+    pub image_std: [f32; 3],
+    pub image_min_pixels: usize,
+    pub image_max_pixels: usize,
+}
+
+impl ClipConfig {
+    pub fn from_gguf(g: &Gguf) -> anyhow::Result<ClipConfig> {
+        g.get("general.architecture")?;
+        let projector_type = g
+            .get("clip.projector_type")
+            .ok()
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                g.get("clip.vision.projector_type")
+                    .ok()
+                    .and_then(|v| v.as_str())
+            })
+            .unwrap_or_default()
+            .to_string();
+        let kind = ProjectorKind::from_name(&projector_type)
+            .with_context(|| format!("projector type '{projector_type}' is not implemented"))?;
+        let u = |k: &str| -> anyhow::Result<usize> {
+            g.get(k)?
+                .as_u64()
+                .with_context(|| format!("{k} is not an integer"))
+                .map(|v| v as usize)
+        };
+        let opt_u = |k: &str| g.get(k).ok().and_then(|v| v.as_u64()).map(|v| v as usize);
+        let opt_bool = |k: &str| match g.get(k) {
+            Ok(Value::Bool(b)) => *b,
+            Ok(v) => v.as_u64().is_some_and(|n| n != 0),
+            Err(_) => false,
+        };
+        let n_embd = u("clip.vision.embedding_length")?;
+        let n_head = u("clip.vision.attention.head_count")?;
+        let n_layer = u("clip.vision.block_count")?;
+        let n_ff = u("clip.vision.feed_forward_length")?;
+        u("clip.vision.image_size")?;
+        let mut patch_size = u("clip.vision.patch_size")?;
+        let mut n_merge = match kind {
+            ProjectorKind::Qwen3Vl | ProjectorKind::Glm4V | ProjectorKind::Inkling2V => {
+                opt_u("clip.vision.spatial_merge_size").unwrap_or(2)
+            }
+            ProjectorKind::Gemma4V | ProjectorKind::Gemma4Uv => {
+                opt_u("clip.vision.projector.scale_factor").unwrap_or(3)
+            }
+        };
+        if kind == ProjectorKind::Gemma4Uv {
+            // The unified variant folds the 3x3 merge into a larger conv patch and has no separate merge.
+            patch_size *= n_merge;
+            n_merge = 1;
+        }
+        let projection_dim = u("clip.vision.projection_dim")?;
+        let eps = g
+            .get("clip.vision.attention.layer_norm_epsilon")?
+            .as_f32()
+            .context("clip.vision.attention.layer_norm_epsilon")?;
+        let image_mean = arr3_f32(g, "clip.vision.image_mean")?;
+        let image_std = arr3_f32(g, "clip.vision.image_std")?;
+        let use_gelu = opt_bool("clip.use_gelu");
+        let use_silu = opt_bool("clip.use_silu");
+        let ffn = if kind == ProjectorKind::Inkling2V {
+            FfnKind::GeluErf
+        } else if use_gelu {
+            FfnKind::Gelu
+        } else if use_silu {
+            FfnKind::Silu
+        } else {
+            FfnKind::GeluQuick
+        };
+        let rope_theta = match kind {
+            ProjectorKind::Qwen3Vl | ProjectorKind::Inkling2V | ProjectorKind::Glm4V => 10_000.0,
+            ProjectorKind::Gemma4V | ProjectorKind::Gemma4Uv => 100.0,
+        };
+        let patch_area = patch_size * patch_size * n_merge * n_merge;
+        let (min_tok, max_tok) = match kind {
+            ProjectorKind::Gemma4V | ProjectorKind::Gemma4Uv => (40, 280),
+            ProjectorKind::Inkling2V => (1, 4096),
+            _ => (8, 4096),
+        };
+        let image_min_pixels =
+            opt_u("clip.vision.image_min_pixels").unwrap_or(min_tok * patch_area);
+        let image_max_pixels =
+            opt_u("clip.vision.image_max_pixels").unwrap_or(max_tok * patch_area);
+        if let Ok(v) = g.get("clip.vision.is_deepstack_layers") {
+            v.as_arr().context("clip.vision.is_deepstack_layers")?;
+        }
+        let d_head = if n_head > 0 { n_embd / n_head } else { 0 };
+        anyhow::ensure!(
+            n_head == 0 || n_embd % n_head == 0,
+            "clip: embedding_length {n_embd} is not divisible by head_count {n_head}"
+        );
+        Ok(ClipConfig {
+            kind,
+            ffn,
+            rope_theta,
+            projector_type,
+            n_embd,
+            n_head,
+            d_head,
+            n_layer,
+            n_ff,
+            patch_size,
+            n_merge,
+            eps,
+            projection_dim,
+            image_mean,
+            image_std,
+            image_min_pixels,
+            image_max_pixels,
+        })
+    }
+
+    /// Pixels per side of the 2x2 spatial merge, i.e. the resize alignment.
+    pub fn merge_align(&self) -> usize {
+        self.patch_size * self.n_merge
+    }
+}
+
+fn arr3_f32(g: &Gguf, key: &str) -> anyhow::Result<[f32; 3]> {
+    let a = g
+        .get(key)?
+        .as_arr()
+        .with_context(|| format!("{key} is not an array"))?;
+    anyhow::ensure!(a.len() >= 3, "{key} has {} entries", a.len());
+    let mut out = [0.0; 3];
+    for (o, v) in out.iter_mut().zip(a) {
+        *o = v
+            .as_f32()
+            .with_context(|| format!("{key} has a non-number"))?;
+    }
+    Ok(out)
+}
+
+pub struct ClipModel {
+    pub g: Gguf,
+    pub cfg: ClipConfig,
+}
+
+impl ClipModel {
+    pub fn open(path: &Path) -> anyhow::Result<ClipModel> {
+        let g = Gguf::open(path)?;
+        // A model GGUF with the vision tower embedded (clip.vision.* keys and v.* tensors next to the text
+        // model's) opens as its own projector; a separate file must say it is one.
+        if !has_embedded_vision(&g) {
+            let arch = g
+                .meta
+                .get("general.architecture")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            anyhow::ensure!(
+                arch == "clip",
+                "{}: not a CLIP projector (architecture {arch})",
+                path.display()
+            );
+            anyhow::ensure!(
+                g.meta.get("general.type").and_then(Value::as_str) == Some("mmproj"),
+                "{}: general.type is not mmproj",
+                path.display()
+            );
+        }
+        let cfg = ClipConfig::from_gguf(&g)?;
+        Ok(ClipModel { g, cfg })
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.g.tensors.contains_key(name)
+    }
+
+    /// A tensor view whose first dim is `cols`; the remaining dims are flattened into rows.
+    pub fn tensor(&self, name: &str) -> anyhow::Result<Tensor<'_>> {
+        self.tensor_as(name, None)
+    }
+
+    /// Like `tensor`, but overriding the first dimension. Used for conv kernels stored as 4-D.
+    pub fn tensor_as(&self, name: &str, cols: Option<usize>) -> anyhow::Result<Tensor<'_>> {
+        let t = self
+            .g
+            .tensors
+            .get(name)
+            .with_context(|| format!("missing tensor {name}"))?;
+        let ty = GgmlType::from_u32(t.ty).with_context(|| format!("tensor {name}"))?;
+        let cols = cols.unwrap_or(t.dims[0] as usize);
+        let total: usize = t.dims.iter().map(|&d| d as usize).product();
+        anyhow::ensure!(
+            cols > 0 && total % cols == 0,
+            "tensor {name}: {total} elements not divisible by cols {cols}"
+        );
+        Ok(Tensor {
+            ty,
+            cols,
+            rows: total / cols,
+            data: self.g.bytes(t),
+            scale: 1.0,
+        })
+    }
+
+    /// F32 view of a tensor, copied out of the mmap.
+    pub fn to_f32(&self, name: &str) -> anyhow::Result<Vec<f32>> {
+        Ok(self.tensor(name)?.to_f32())
+    }
+}
+
+/// `true` when the file looks like an mmproj sidecar rather than a text model.
+pub fn is_mmproj(path: &Path) -> bool {
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+    name.starts_with("mmproj") || name.contains("-mmproj") || name.contains("mmproj-")
+}
+
+/// Find `mmproj*.gguf` next to a text model: the first one (by name) that opens as a projector this build
+/// knows. A file that does not (another model's projector, such as a `pixtral` one) is skipped with a
+/// warning, so a text-only run is not stopped by it; `--mmproj` still names a file explicitly.
+pub fn find_sibling(model: &Path) -> Option<std::path::PathBuf> {
+    let dir = model.parent()?;
+    let mut found: Vec<_> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+                && is_mmproj(p)
+        })
+        .collect();
+    found.sort();
+    found.into_iter().find(|p| match ClipModel::open(p) {
+        Ok(_) => true,
+        Err(e) => {
+            crate::say!("note: skipping {}: {e:#}", p.display());
+            false
+        }
+    })
+}
+
+/// A text model GGUF that also carries a vision tower: `clip.vision.*` metadata under a non-clip architecture.
+fn has_embedded_vision(g: &Gguf) -> bool {
+    g.meta
+        .get("general.architecture")
+        .and_then(Value::as_str)
+        .is_some_and(|a| a != "clip")
+        && g.meta.contains_key("clip.vision.embedding_length")
+}
+
+/// `model` itself when it embeds a vision tower (see `has_embedded_vision`), so no `--mmproj` is needed.
+pub fn embedded(model: &Path) -> Option<std::path::PathBuf> {
+    let g = Gguf::open(model).ok()?;
+    has_embedded_vision(&g).then(|| model.to_path_buf())
+}
+
+/// Validate that the projector's output width matches the text model's embedding width.
+pub fn validate_projection(cfg: &ClipConfig, text_n_embd: usize) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        cfg.projection_dim == text_n_embd,
+        "projector {} produces {} features but the text model expects {}",
+        cfg.projector_type,
+        cfg.projection_dim,
+        text_n_embd
+    );
+    Ok(())
+}

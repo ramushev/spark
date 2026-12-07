@@ -1,0 +1,12 @@
+# Changelog
+
+## 1.0.0
+
+First public release.
+
+- Inference for GGUF dense and mixture-of-experts models on CUDA (NVRTC), Vulkan, HIP and CPU, with an adaptive
+  GPU expert cache and CPU workers for experts that do not fit in VRAM.
+- Browser interface: **Monitor** (live speed, prefill telemetry, expert activity), **Chat** and **Logs**.
+- OpenAI chat completions, Anthropic Messages and llama.cpp-style `/props`, `/tokenize` and `/slots` endpoints,
+  with API-key access modes. See [docs/API.md](docs/API.md).
+- `spark bench`, `spark calibrate`, `spark perplexity` and `spark interface` commands.

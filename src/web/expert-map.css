@@ -1,0 +1,25 @@
+.expert-view [hidden] { display: none !important; }
+.expert-view { --expert-off: #394b51; --expert-cache: #2f6b45; --expert-ram: #8276a8; --expert-active: #f5ca63; font-variant-numeric: tabular-nums; }
+.expert-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(85px, 1fr)); gap: 8px; margin: 12px 0; }
+.expert-counts strong { display: block; color: var(--ink); font-size: 22px; font-weight: 500; }
+.expert-counts span { font-size: 11px; color: var(--muted); }
+.expert-counts .cached strong { color: var(--expert-cache); }
+.expert-counts .ram strong { color: var(--expert-ram); }
+.expert-counts .active strong { color: var(--expert-active); }
+.expert-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; margin: 12px 0; }
+.expert-toolbar span { font-size: 11px; color: var(--muted); }
+.expert-matrix { min-width: 0; }
+.expert-axis, .expert-layer { display: grid; grid-template-columns: 38px minmax(0, 1fr); align-items: center; gap: 10px; }
+.expert-axis { margin-bottom: 8px; color: var(--muted); font-size: 11px; }
+.expert-grid { display: grid; align-content: start; gap: 6px; }
+.expert-layer-id { color: var(--muted); font-size: 11px; line-height: 13px; }
+.expert-canvas { display: block; width: 100%; min-width: 0; }
+.expert-canvas:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.expert-inspection { color: var(--muted); font-size: 12px; line-height: 1.6; margin-top: 12px; overflow-wrap: anywhere; }
+.expert-key { display: flex; flex-wrap: wrap; gap: 7px 14px; margin-top: 14px; font-size: 11px; color: var(--muted); }
+.expert-key span { display: inline-flex; align-items: center; gap: 6px; }
+.expert-key i { width: 8px; height: 8px; border-radius: 1px; background: var(--expert-off); }
+.expert-key .cached i { background: var(--expert-cache); }
+.expert-key .ram i { background: var(--expert-ram); }
+.expert-key .active i { background: var(--expert-active); }
+.expert-empty { min-height: 100px; display: grid; align-content: center; color: var(--muted); font-size: 13px; line-height: 1.7; }

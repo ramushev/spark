@@ -1,0 +1,154 @@
+/* Spark design layer. Loaded after the page styles, so it owns the look of the shell and shared controls.
+   Brand colors come from the :root tokens in index.html; this file adds shape, spacing and type only.
+   Text uses the system UI font (no web fonts are fetched); numbers and code stay monospace. */
+
+:root {
+  --raised: #182b2f; --hover: #142529; --hair: #1c3033; --sky: #8dbbd6; --sand: var(--num);
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Inter, Roboto, "Helvetica Neue", sans-serif;
+  --r: 8px; --r-lg: 12px;
+}
+body { font: 13px/1.5 var(--sans); font-variant-numeric: tabular-nums; }
+pre, code, kbd, samp, dd, time, .num, #dec, .rate { font-family: var(--mono); }
+h1, h2, h3 { font-family: var(--sans); }
+::selection { background: var(--accent-soft); color: var(--ink); }
+* { scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+
+/* Controls */
+button { border-radius: var(--r); padding: 0 12px; min-height: 32px; font-weight: 500; background: var(--surface); }
+button:hover { border-color: var(--muted); }
+button:hover:not(:disabled) { background: var(--raised); }
+button.primary { font-weight: 600; }
+button.primary:hover:not(:disabled) { background: var(--accent); }
+button.ghost:hover:not(:disabled) { background: var(--raised); }
+button.act { min-height: 26px; padding: 0 8px; border-radius: 6px; }
+button.danger:hover:not(:disabled) { background: rgba(240, 138, 128, .08); }
+input, select, textarea { border-radius: var(--r); padding: 7px 10px; background: var(--bg); }
+input:hover, select:hover, textarea:hover { border-color: var(--muted); }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline: 0; border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.dropbtn { background: var(--bg); }
+.droplist { border-radius: 10px; border-color: var(--line); box-shadow: 0 12px 32px rgba(0, 0, 0, .45); padding: 4px; }
+.droplist button { border-radius: 6px; }
+.droplist button.on { box-shadow: none; background: var(--accent-soft); }
+.tags i { border-radius: 99px; padding: 0 8px; }
+dialog { border-radius: 14px; box-shadow: 0 24px 64px rgba(0, 0, 0, .55); }
+dialog header { padding: 14px 16px; }
+progress { height: 8px; border-radius: 99px; }
+
+/* Status chip, shared by Monitor and Logs */
+.chip { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 99px; border: 1px solid var(--line); background: var(--surface); color: var(--muted); font: 500 12px/1.6 var(--sans); white-space: nowrap; }
+.chip::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
+.chip.ok { color: var(--accent); background: var(--accent-soft); border-color: rgba(102, 211, 197, .3); }
+.chip.warn { color: var(--sand); background: rgba(214, 187, 141, .1); border-color: rgba(214, 187, 141, .3); }
+.chip.bad { color: var(--bad); background: rgba(240, 138, 128, .1); border-color: rgba(240, 138, 128, .3); }
+.chip.plain::before { display: none; }
+
+/* Rail: unchanged from the original design except for rounded corners. */
+.section-nav a { border-radius: 12px; }
+@media (min-width: 1101px) {
+  body.view-chat { --context-width: 264px; }
+  body.details-pinned { grid-template-columns: 76px var(--context-width) minmax(0, 1fr) 312px; }
+}
+
+/* Page headings (Logs, Settings, Monitor use the same pattern) */
+#dashboard h1, .logs-heading h1, .settings-heading h1 { font: 600 20px/1.3 var(--sans); letter-spacing: -.01em; }
+#settings, #logs { padding: 24px 32px 40px; }
+.logs-card, .settings-group, .settings-pane { border-radius: var(--r-lg); }
+.logs-list-head, .logs-detail-head { padding-block: 14px; }
+.log-row { padding: 10px 14px; }
+.log-row:hover { background: var(--hover); }
+.log-row[aria-pressed="true"] { box-shadow: inset 2px 0 var(--accent); }
+.logs-card pre { border-radius: var(--r); background: var(--bg); border: 1px solid var(--hair); padding: 10px 12px; }
+#local > div { border-radius: 10px; padding: 10px 14px; background: var(--surface); }
+#local > div:hover { border-color: var(--muted); }
+
+/* ---- Chat workspace ---- */
+#side { background: var(--bg); }
+.context-head { padding: 18px 16px 12px; }
+.context-head h2 { font: 600 15px/1.2 var(--sans); }
+#new { margin: 0 12px; width: calc(100% - 24px); justify-content: center; background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+#new:hover:not(:disabled) { background: var(--accent); filter: brightness(1.08); border-color: var(--accent); }
+#find { margin: 10px 12px 6px; width: auto; }
+#list { padding: 2px 8px 10px; }
+.day { padding: 14px 8px 4px; font: 600 11px/1 var(--sans); letter-spacing: .08em; text-transform: uppercase; }
+.item { border-radius: var(--r); }
+.item a { padding: 7px 10px; font-size: 13px; }
+.item:hover { background: var(--hover); }
+.item.on { background: var(--accent-soft); box-shadow: none; }
+.item.on a { color: var(--ink); font-weight: 500; }
+.chat-data { padding: 12px; }
+
+#top { min-height: 56px; padding: 0 20px; gap: 10px; }
+#top select, #top .dropbtn { min-height: 34px; }
+#status { font-size: 12px; color: var(--muted); }
+#status:not(.bad) { color: var(--accent); }
+#chat { padding: 28px 24px 12px; }
+#chat-empty { font: 500 20px/1.4 var(--sans); color: var(--muted); }
+#msgs { max-width: 800px; gap: 22px; }
+
+/* You: a bubble on the right. Spark: plain text on the left with a mark. */
+.umsg { display: flex; flex-direction: column; align-items: flex-end; }
+.u { max-width: min(78%, 640px); padding: 10px 14px; text-indent: 0; background: var(--raised); border: 1px solid var(--line); border-radius: 14px 14px 4px 14px; font-size: 14px; line-height: 1.6; }
+.u::before { content: none; }
+.u img { border-radius: var(--r); }
+.umsg textarea { width: min(640px, 100%); }
+.umsg .meta { justify-content: flex-end; }
+.a { position: relative; padding-left: 42px; font-size: 14px; line-height: 1.7; }
+.a::before { content: ""; position: absolute; left: 0; top: 1px; width: 28px; height: 28px; border-radius: 9px; border: 1px solid var(--line); background: var(--accent-soft) url(/brand/spark-mark.svg) center / 17px no-repeat; }
+.a.error::before { background-color: rgba(240, 138, 128, .12); }
+.a .meta { opacity: .75; }
+.a:hover .meta, .a:focus-within .meta { opacity: 1; }
+.body h3 { color: var(--ink); font: 600 15px/1.4 var(--sans); margin: 18px 0 6px; }
+.body code { background: var(--raised); border-radius: 6px; padding: 1px 6px; font-size: .92em; }
+.body blockquote { border-left-color: var(--accent); }
+.body th, .body td { padding: 6px 12px; }
+.body th { background: var(--surface); }
+.code { border-radius: 10px; background: var(--surface); }
+.code header { padding: 6px 8px 6px 14px; background: var(--raised); font: 500 12px var(--mono); }
+.code pre { padding: 12px 14px; font-size: 12.5px; line-height: 1.6; }
+details.think { padding: 8px 14px; border: 1px solid var(--line); border-left-width: 1px; border-radius: 10px; background: var(--surface); }
+details.think summary { font-weight: 500; }
+details.think[open] summary { margin-bottom: 8px; }
+.tcall { border-radius: 10px; background: var(--surface); }
+.tcall summary { padding: 8px 12px; font-weight: 500; }
+.tcall pre { border-top: 1px solid var(--line); background: var(--bg); font-size: 12px; }
+.meta { gap: 4px 10px; font-size: 12px; }
+
+#form { padding: 8px 24px 20px; }
+.box { max-width: 800px; padding: 12px 14px 10px; border-radius: 14px; background: var(--surface); box-shadow: 0 8px 24px rgba(0, 0, 0, .25); }
+.box:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft), 0 8px 24px rgba(0, 0, 0, .25); }
+.line > span { display: none; }
+#input { padding: 2px 0; font-size: 14px; line-height: 1.55; }
+#input::placeholder { color: var(--muted); }
+.tools { gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--hair); }
+.tools label { border-radius: 99px; padding: 3px 12px; background: var(--bg); }
+.tools label:has(input:checked) { background: var(--accent-soft); }
+.thinking-control .dropbtn { border-radius: 99px; min-height: 28px; }
+.tools .hint { font-size: 12px; }
+#send { min-width: 76px; border-radius: 10px; }
+.thumb img { border-radius: var(--r); }
+
+/* Turn receipt: the details panel becomes stacked cards */
+#panel { background: var(--bg); padding: 16px 14px 20px; }
+#panel section { padding: 14px 16px; margin-bottom: 12px; border: 1px solid var(--line); border-radius: var(--r-lg); background: var(--surface); }
+#panel section:last-child { border-bottom: 1px solid var(--line); margin-bottom: 0; }
+#panel h3 { font: 600 11px/1.2 var(--sans); letter-spacing: .08em; text-transform: uppercase; margin-bottom: 10px; }
+#panel h3 small { font-weight: 400; text-transform: none; letter-spacing: 0; }
+#reply-model { font: 600 15px/1.35 var(--sans); }
+#dec { font-size: 32px; font-weight: 600; letter-spacing: -.03em; }
+.sample { height: 8px; border-radius: 99px; background: var(--bg); display: flex; }
+.legend div { padding: 2px 0; }
+dd { text-align: right; }
+#panel summary { font-weight: 500; }
+
+@media (max-width: 1100px) {
+  body.details-pinned #panel section { border: 1px solid var(--line); border-radius: var(--r-lg); padding: 12px 14px; margin: 0; flex: 0 0 240px; }
+}
+@media (max-width: 760px) {
+  #chat { padding: 16px 12px 8px; }
+  #form { padding: 8px 12px 12px; }
+  .u { max-width: 90%; }
+  .a { padding-left: 0; }
+  .a::before { display: none; }
+  #settings, #logs { padding: 16px 12px 28px; }
+}

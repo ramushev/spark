@@ -1,0 +1,1880 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>Spark</title>
+<link rel="stylesheet" href="/katex/katex.min.css">
+<script src="/katex/katex.min.js"></script>
+<link rel="icon" type="image/svg+xml" href="/favicon.svg">
+<link rel="stylesheet" href="/expert-map.css">
+<script src="/expert-map.js"></script>
+<link rel="stylesheet" href="/dashboard.css">
+<script src="/dashboard.js"></script>
+<link rel="stylesheet" href="/logs.css">
+<script src="/logs.js"></script>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0a1315; --surface: #121f22; --sunk: #0a1315; --ink: #dfeeec; --muted: #8fa9ab; --line: #294145;
+  --accent: #66d3c5; --accent-ink: #071a17; --accent-soft: #153431; --bad: #f08a80; --num: #d6bb8d;
+  --raised: #182b2f; --hover: #142529; --hair: #1c3033; --sky: #8dbbd6;
+  --l-sys: #8fa9ab; --l-cache: #66d3c5; --l-new: #d6bb8d; --l-reply: #8dbbd6;
+  --mono: "JetBrains Mono", "Cascadia Code", ui-monospace, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; }
+body { --context-width: 190px; background: var(--bg); color: var(--ink); font: 13px/1.55 var(--mono); display: grid; grid-template-columns: 76px var(--context-width) minmax(0, 1fr); overflow: hidden; }
+body.view-chat { --context-width: 280px; }
+body.details-pinned { grid-template-columns: 76px var(--context-width) minmax(0, 1fr) var(--context-width); }
+body { grid-template-areas: "rail context main"; grid-template-rows: minmax(0, 1fr); }
+body.view-monitor, body.view-logs { grid-template-columns: 76px minmax(0, 1fr); grid-template-areas: "rail main"; }
+body.details-pinned { grid-template-areas: "rail context main details"; }
+#rail { grid-area: rail; }
+#side { grid-area: context; }
+#main { grid-area: main; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; border: 1px solid var(--line); background: var(--surface); border-radius: 2px; padding: 4px 10px; display: inline-flex; align-items: center; justify-content: center; gap: 6px; white-space: nowrap; }
+button .icon { width: 14px; height: 14px; flex: none; }
+button:hover:not(:disabled) { background: var(--accent-soft); }
+button:hover { border-color: var(--accent); }
+button:disabled { opacity: .5; cursor: default; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 700; }
+button.ghost { border-color: transparent; background: transparent; }
+button.ghost:hover:not(:disabled) { background: var(--surface); }
+button.primary:hover:not(:disabled) { background: var(--accent); filter: brightness(1.1); }
+button.act { padding: 2px 8px; gap: 5px; font-size: 12px; color: var(--muted); background: var(--bg); }
+button.act:hover:not(:disabled) { color: var(--accent); }
+button.act .icon { width: 12px; height: 12px; }
+button.act.only { padding: 3px; }
+button.danger:hover:not(:disabled) { color: var(--bad); border-color: var(--bad); background: none; }
+input[type=range] { appearance: none; -webkit-appearance: none; padding: 0; border: 0; height: 20px; background: none; cursor: pointer; }
+input[type=range]::-webkit-slider-runnable-track { height: 4px; background: var(--line); }
+input[type=range]::-webkit-slider-thumb { -webkit-appearance: none; width: 9px; height: 16px; margin-top: -6px; background: var(--accent); border-radius: 1px; }
+input[type=range]::-moz-range-track { height: 4px; background: var(--line); }
+input[type=range]::-moz-range-progress { height: 4px; background: var(--accent); }
+input[type=range]::-moz-range-thumb { width: 9px; height: 16px; border: 0; background: var(--accent); border-radius: 1px; }
+label output { float: right; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+/* Dropdown that stands in for a <select> */
+.drop { position: relative; flex: 1; min-width: 0; }
+.dropbtn { width: 100%; justify-content: space-between; background: var(--bg); }
+.dropbtn span { overflow: hidden; text-overflow: ellipsis; }
+.droplist { position: absolute; left: 0; top: calc(100% + 2px); z-index: 8; min-width: 100%; max-width: min(640px, 94vw); max-height: 56vh; overflow-y: auto; background: var(--surface); border: 1px solid var(--accent); border-radius: 2px; padding: 2px; }
+.droplist[hidden] { display: none; }
+.droplist button { display: flex; width: 100%; justify-content: flex-start; border-color: transparent; background: none; padding: 5px 8px; white-space: normal; text-align: left; }
+.droplist button.on { box-shadow: inset 2px 0 0 var(--accent); background: var(--bg); }
+.mrow { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 14px; width: 100%; align-items: baseline; }
+.mrow b { font-weight: 400; overflow-wrap: anywhere; }
+.mrow .sz { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.tags { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px; }
+.tags i { font-style: normal; padding: 0 5px; border: 1px solid var(--line); border-radius: 2px; color: var(--muted); }
+.tags i.rec { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
+.fit { font-size: 11px; text-align: right; color: var(--muted); }
+.fit.ok { color: var(--accent); } .fit.mid { color: var(--num); } .fit.no { color: var(--bad); }
+:focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
+input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 2px; padding: 4px 8px; width: 100%; }
+.icon { width: 16px; height: 16px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+/* The rail chooses the application section; the context column belongs to that section. */
+#rail { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; background: var(--bg); }
+#rail .brand { flex-direction: column; gap: 3px; padding: 14px 5px 18px; font-size: 12px; }
+#rail .brand img { width: 42px; height: 42px; }
+.section-nav { display: flex; flex-direction: column; gap: 8px; padding: 0 5px; }
+.section-nav a { display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 9px 3px; color: var(--muted); font-size: 11px; text-decoration: none; border: 1px solid transparent; border-radius: 2px; }
+.section-nav a .icon { width: 19px; height: 19px; }
+.section-nav a[aria-current] { color: var(--accent); background: var(--accent-soft); border-color: var(--line); }
+.section-nav a:hover { color: var(--ink); border-color: var(--line); }
+.context-head { display: flex; align-items: center; gap: 8px; padding: 19px 14px 15px; }
+.context-head h2 { font-size: 14px; margin: 0; font-weight: 500; }
+#context-close { display: none; margin-left: auto; }
+#chat-history { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.chat-data { padding: 10px; border-top: 1px solid var(--line); }
+.chat-data summary, .chat-export summary { cursor: pointer; color: var(--muted); }
+.chat-data .row { flex-wrap: wrap; margin-top: 8px; }
+.chat-data .note:empty { display: none; }
+.context-nav { display: flex; flex-direction: column; gap: 4px; padding: 0 8px; overflow-y: auto; }
+.context-nav a { padding: 6px 10px; color: var(--muted); text-decoration: none; border: 1px solid transparent; border-radius: 2px; }
+.context-nav a[aria-current] { background: var(--accent-soft); color: var(--ink); box-shadow: inset 2px 0 0 var(--accent); }
+.context-nav a:hover { border-color: var(--line); color: var(--ink); }
+#context-backdrop { display: none; }
+
+/* Chat list */
+#side { background: var(--bg); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+.brand { display: flex; align-items: center; justify-content: center; gap: 10px; padding: 16px 14px 14px; font-size: 24px; line-height: 1; font-weight: 700; }
+.brand img { width: 56px; height: 56px; flex: none; }
+#new { margin: 0 10px; justify-content: flex-start; }
+#find { margin: 8px 10px 4px; width: auto; }
+#list { flex: 1; overflow-y: auto; padding: 2px 6px 8px; }
+.day { font-size: 11px; color: var(--muted); padding: 10px 8px 2px; letter-spacing: .08em; }
+.item { display: flex; align-items: center; }
+.item a { flex: 1; min-width: 0; padding: 3px 8px; color: var(--muted); text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.item input { flex: 1; min-width: 0; margin: 1px 4px; padding: 1px 4px; }
+.item:hover { background: var(--surface); }
+.item.on { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.item.on a { color: var(--ink); }
+.item button { opacity: 0; margin-right: 3px; }
+.item:hover button, .item.on button, .item button:focus-visible { opacity: 1; }
+
+/* Conversation */
+#main { display: flex; flex-direction: column; min-height: 0; min-width: 0; container-type: inline-size; }
+#top { display: flex; align-items: center; gap: 10px; padding: 6px 12px; border-bottom: 1px solid var(--line); }
+#top .ghost { padding: 4px; }
+#menu { display: none; }
+.chat-export { position: relative; }
+.chat-export summary { white-space: nowrap; }
+.chat-export .row { position: absolute; top: calc(100% + 4px); right: 0; z-index: 8; background: var(--surface); border: 1px solid var(--line); padding: 4px; }
+#top .drop { flex: 0 1 auto; max-width: min(420px, 50vw); }
+#top .droplist { min-width: min(520px, 94vw); }
+#status { flex: 1; min-width: 0; color: var(--accent); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: right; }
+#status.bad { color: var(--bad); white-space: normal; }
+#chat { flex: 1; overflow-y: auto; padding: 18px 20px 8px; display: flex; flex-direction: column; }
+#chat-empty { flex: 1; display: grid; place-items: center; margin: 0; padding: 24px; color: var(--muted); font-size: 18px; text-align: center; }
+#msgs { width: 100%; max-width: 760px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+.u { white-space: pre-wrap; overflow-wrap: anywhere; padding-left: 2ch; text-indent: -2ch; }
+.u::before { content: "> "; color: var(--accent); }
+.u img { display: block; width: 64px; height: 64px; object-fit: cover; margin-top: 6px; border: 1px solid var(--line); }
+.umsg textarea { margin: 0 0 4px; }
+.umsg > button { margin-right: 6px; }
+.meta span { margin-right: 6px; }
+.umsg .meta { margin-top: 2px; opacity: 0; }
+.umsg:hover .meta, .umsg:focus-within .meta { opacity: 1; }
+.a { overflow-wrap: anywhere; }
+.a.error .body { color: var(--bad); }
+.body > :first-child { margin-top: 0; } .body > :last-child { margin-bottom: 0; }
+.body p, .body ul, .body ol { margin: 0 0 10px; }
+.body h3 { font-size: 1em; margin: 14px 0 6px; color: var(--accent); }
+.body ul, .body ol { padding-left: 3ch; }
+.body li > ul, .body li > ol { margin: 0; }
+.body a { color: var(--accent); }
+.body code { background: var(--surface); padding: 0 4px; border-radius: 2px; }
+.body blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 2px solid var(--line); color: var(--muted); }
+.body hr { border: 0; border-top: 1px solid var(--line); margin: 12px 0; }
+.tbl { overflow-x: auto; margin: 0 0 10px; }
+.body table { border-collapse: collapse; }
+.body th, .body td { border: 1px solid var(--line); padding: 3px 10px; text-align: left; vertical-align: top; }
+.body th { color: var(--muted); font-weight: 700; }
+.code { margin: 0 0 10px; border: 1px solid var(--line); border-radius: 2px; overflow: hidden; background: var(--surface); }
+.code header { display: flex; justify-content: space-between; align-items: center; padding: 3px 4px 3px 10px; font-size: 12px; color: var(--muted); border-bottom: 1px solid var(--line); }
+.code pre { margin: 0; padding: 10px; overflow-x: auto; }
+.code pre code { background: none; padding: 0; }
+.code .k { color: var(--accent); } .code .s, .code .n { color: var(--num); } .code .c { color: var(--muted); }
+.katex-display { margin: 6px 0 10px; overflow-x: auto; overflow-y: hidden; padding: 2px 0; }
+details.think { margin: 0 0 10px; color: var(--muted); border-left: 2px solid var(--line); padding-left: 12px; }
+details.think summary { cursor: pointer; }
+details.think div { white-space: pre-wrap; }
+.meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; margin-top: 6px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.caret::after { content: ""; display: inline-block; width: 1ch; height: 1.1em; margin-left: 2px; vertical-align: text-bottom; background: var(--accent); animation: blink 1s steps(2) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+#form { padding: 8px 20px 10px; }
+.box { max-width: 760px; margin: 0 auto; background: var(--surface); border: 1px solid var(--line); border-radius: 2px; padding: 8px 8px 6px 12px; }
+.box:focus-within { border-color: var(--accent); }
+.line { display: flex; gap: 1ch; }
+.line > span { color: var(--accent); padding: 2px 0; }
+#input { border: 0; background: none; padding: 2px 0; resize: none; max-height: 40vh; display: block; }
+#input:focus-visible { outline: none; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 12px; }
+.tools label { display: flex; align-items: center; gap: 6px; color: var(--muted); cursor: pointer; padding: 2px 8px; border: 1px solid var(--line); border-radius: 2px; }
+.tools label:has(input:checked) { color: var(--accent); border-color: var(--accent); }
+.tools input { width: auto; margin: 0; accent-color: var(--accent); }
+.thinking-control { display: flex; align-items: center; gap: 6px; color: var(--muted); }
+.thinking-control .drop { flex: none; width: 126px; }
+.thinking-control .droplist { top: auto; bottom: calc(100% + 2px); }
+.thinking-control:has(option:checked:not([value="off"])) .dropbtn { color: var(--accent); border-color: var(--accent); }
+.tools .hint { flex: 1; color: var(--muted); text-align: right; }
+.tcall { margin: 6px 0; border: 1px solid var(--line); border-radius: 2px; font-size: 12px; }
+.tcall summary { padding: 4px 8px; cursor: pointer; color: var(--muted); }
+.tcall.bad summary { color: var(--bad); }
+.tcall pre { margin: 0; padding: 8px; max-height: 240px; overflow: auto; white-space: pre-wrap; }
+#mcplist .srv { margin: 6px 0; }
+#mcplist .srv label { display: flex; gap: 6px; align-items: baseline; }
+#mcplist .srv .t { margin-left: 22px; color: var(--muted); }
+#mcplist input { width: auto; }
+#send { min-width: 64px; margin-left: auto; }
+#preview { display: flex; gap: 8px; flex-wrap: wrap; padding: 6px 0 2px; }
+#preview[hidden] { display: none; }
+.thumb { position: relative; width: 64px; height: 64px; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; border: 1px solid var(--line); }
+.thumb button { position: absolute; top: -7px; right: -7px; width: 18px; height: 18px; padding: 0; line-height: 1; background: var(--surface); border-color: var(--line); }
+
+/* Server details, docked alongside Chat. */
+#panel { position: fixed; right: 0; top: 0; bottom: 0; width: min(340px, 92vw); z-index: 5; border-left: 1px solid var(--line); background: var(--bg); overflow-y: auto; padding: 4px 12px 16px; font-variant-numeric: tabular-nums; }
+body:not(.details-pinned) #panel { display: none; }
+body.details-pinned #panel { display: block; grid-area: details; position: static; width: auto; min-width: 0; min-height: 0; z-index: auto; }
+#panel section { padding: 10px 0; border-bottom: 1px solid var(--line); clear: both; }
+#panel section:last-child { border-bottom: 0; }
+#panel h3 { font-size: 11px; font-weight: 400; color: var(--muted); letter-spacing: .08em; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+#panel h3 small { text-transform: none; letter-spacing: 0; font-size: 12px; }
+dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#reply-model { display: block; font-size: 16px; line-height: 1.35; overflow-wrap: anywhere; }
+#reply-runtime, #panel .unit { color: var(--muted); font-size: 11px; }
+#panel .speed { margin: 0 0 8px; }
+#dec { font-size: 30px; font-weight: 500; line-height: 1.2; letter-spacing: -.05em; color: var(--accent); }
+.sample { height: 6px; margin: 0 0 8px; background: var(--surface); overflow: hidden; }
+.sample i { display: block; height: 100%; background: var(--accent); }
+.legend { font-size: 12px; }
+.legend div { display: flex; justify-content: space-between; gap: 6px; }
+.legend span { color: var(--muted); }
+#panel summary { cursor: pointer; color: var(--accent); }
+#panel details dl { margin-top: 8px; }
+.none { color: var(--muted); margin: 0; }
+
+/* Only chat-specific instructions use a dialog. Shared settings have a full page. */
+dialog { border: 1px solid var(--line); border-radius: 2px; background: var(--surface); color: var(--ink); padding: 0; width: min(600px, calc(100vw - 32px)); }
+dialog::backdrop { background: rgba(0, 0, 0, .55); }
+dialog header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+dialog header .ghost { margin-left: auto; padding: 4px; }
+dialog header h2 { margin: 0; font-size: 13px; font-weight: 500; }
+.settings-body { padding: 14px; }
+dialog .settings-body { max-height: 74dvh; overflow-y: auto; }
+.settings-body label { display: block; font-size: 12px; color: var(--muted); margin: 12px 0 4px; }
+.settings-body label:first-child { margin-top: 0; }
+.row { display: flex; gap: 8px; }
+.row input, .row select { flex: 1; min-width: 0; }
+.row > div { flex: 1; min-width: 0; }
+.row button { white-space: nowrap; }
+#settings { flex: 1; min-height: 0; overflow-y: auto; padding: 20px 24px 32px; }
+.settings-heading { max-width: 880px; margin-bottom: 20px; }
+.settings-heading h1 { margin: 0; font-size: 22px; font-weight: 500; }
+.settings-pane { max-width: 880px; min-width: 0; border: 1px solid var(--line); background: var(--surface); }
+.settings-pane > header { padding: 14px; border-bottom: 1px solid var(--line); }
+.settings-pane h2 { margin: 0; font-size: 14px; font-weight: 500; }
+.settings-pane .settings-body { padding: 18px; }
+.settings-pane textarea { resize: vertical; }
+.settings-group + .settings-group { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
+.settings-group h3, .settings-group summary { margin: 0 0 8px; font-size: 13px; font-weight: 500; }
+.settings-group summary { cursor: pointer; color: var(--accent); }
+.settings-group .note:empty { display: none; }
+.settings-actions { flex-wrap: wrap; align-items: center; margin-top: 12px; }
+.settings-actions .note { flex-basis: 100%; margin-top: 0; }
+#runtime-controls { min-width: 0; border: 0; padding: 0; margin: 0; }
+#gpu-runtime, #tool-limits { margin-top: 12px; }
+#add-model .row { margin-top: 6px; }
+#settings-tools .row { flex-wrap: wrap; }
+#settings-tools .row > div { flex-basis: 150px; }
+#settings-tools .permission { display: flex; align-items: center; gap: 6px; }
+#settings-tools .permission input { width: auto; }
+body:not(.view-chat) #chat, body:not(.view-chat) #form, body:not(.view-chat) #csys, body:not(.view-chat) #chat-export { display: none; }
+.note { font-size: 12px; color: var(--muted); margin: 8px 0 0; overflow-wrap: anywhere; }
+.note.bad { color: var(--bad); }
+.access-link { color: var(--accent); }
+progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10px; }
+#local { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
+#local > div { display: flex; align-items: center; gap: 12px; padding: 5px 8px; background: var(--bg); border: 1px solid var(--line); }
+#selftest { position: fixed; left: 0; bottom: 0; margin: 0; padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); z-index: 9; }
+
+@media (max-width: 1100px) {
+  body.details-pinned { grid-template-columns: 76px var(--context-width) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(160px, 28dvh); grid-template-areas: "rail context main" "rail context details"; }
+  body.details-pinned #panel { display: flex; align-items: flex-start; gap: 24px; border-left: 0; border-top: 1px solid var(--line); padding: 12px 16px; overflow: auto; }
+  body.details-pinned #panel section { flex: 0 0 240px; border-bottom: 0; padding: 0; }
+}
+@media (max-width: 760px) {
+  body { grid-template-columns: 64px minmax(0, 1fr); }
+  body.view-monitor, body.view-logs { grid-template-columns: 64px minmax(0, 1fr); }
+  body { grid-template-areas: "rail main"; }
+  body.details-pinned { grid-template-columns: 64px minmax(0, 1fr); grid-template-areas: "rail main" "rail details"; }
+  #rail .brand img { width: 36px; height: 36px; }
+  #rail .brand { font-size: 11px; }
+  .section-nav { padding-inline: 3px; }
+  .section-nav a { font-size: 10px; padding-inline: 1px; }
+  #menu, #context-close { display: inline-flex; }
+  #side { position: fixed; left: 64px; top: 0; bottom: 0; width: min(260px, calc(100vw - 64px)); z-index: 7; }
+  #context-backdrop { position: fixed; inset: 0 0 0 64px; border: 0; padding: 0; border-radius: 0; background: rgba(0, 0, 0, .55); z-index: 6; }
+  body.showside #context-backdrop { display: block; }
+  #top { flex-wrap: wrap; gap: 6px; }
+  #top .drop { max-width: calc(100% - 40px); }
+  #status { flex-basis: 100%; text-align: left; }
+  #settings { padding: 16px 12px 24px; }
+  .settings-pane .settings-body { padding: 12px; }
+  .settings-pane .row { flex-wrap: wrap; }
+  .settings-pane .row > div { flex-basis: 140px; }
+  .settings-pane .row > .drop { flex-basis: 100%; }
+  body:not(.showside) #side { display: none; }
+  #chat { padding: 12px 12px 8px; }
+  #form { padding: 8px 12px 10px; }
+  .wide, .tools .hint { display: none; }
+  .umsg .meta { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+</style>
+<link rel="stylesheet" href="/ui.css">
+</head>
+<body class="view-monitor">
+<nav id="rail" aria-label="Application sections">
+  <div class="brand"><img src="/brand/spark-mark.svg" width="42" height="42" alt="Spark"></div>
+  <div class="section-nav">
+    <a href="/monitor" data-view="monitor" aria-current="page"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 4h18v13H3zM8 21h8M12 17v4M6 12l4-4 4 5 4-6"/></svg>Monitor</a>
+    <a href="/chat" data-view="chat"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2zM7 7h10M7 11h7"/></svg>Chat</a>
+    <a href="/logs" data-view="logs"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l4 4v14H6zM15 3v5h4M9 11h7M9 15h7M9 18h4"/></svg>Logs</a>
+    <a href="/settings" data-view="settings"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16M8 3v6M16 9v6M10 15v6"/></svg>Settings</a>
+  </div>
+</nav>
+<button id="context-backdrop" type="button" aria-label="Close navigation" hidden></button>
+<aside id="side" aria-labelledby="context-title" hidden>
+  <header class="context-head"><h2 id="context-title">Chats</h2><button id="context-close" class="ghost" type="button" aria-label="Close navigation" data-ic="x"></button></header>
+  <div id="chat-history" hidden>
+    <button id="new" type="button" data-ic="plus">New chat</button>
+    <input id="find" type="search" placeholder="Search chats" aria-label="Search chats">
+    <div id="list"></div>
+    <details class="chat-data">
+      <summary>Chat history</summary>
+      <p class="note">Stored in this browser.</p>
+      <div class="row">
+        <button id="exall" type="button" data-ic="down">Back up all</button>
+        <button id="imp" type="button" data-ic="up">Import chats</button>
+        <input id="impfile" type="file" accept="application/json,.json" hidden>
+      </div>
+      <p class="note" id="datanote" role="status"></p>
+    </details>
+  </div>
+  <nav id="settings-nav" class="context-nav" aria-label="Settings categories" hidden>
+    <a href="/settings/models" data-settings-section="models" aria-controls="settings-models">Models</a>
+    <a href="/settings/replies" data-settings-section="replies" aria-controls="settings-replies">Chat defaults</a>
+    <a href="/settings/tools" data-settings-section="tools" aria-controls="settings-tools">Tools</a>
+    <a href="/settings/connections" data-settings-section="connection" aria-controls="settings-connection">Access</a>
+  </nav>
+</aside>
+
+<div id="main">
+  <div id="top">
+    <button id="menu" class="ghost" type="button" aria-label="Show navigation" aria-controls="side" aria-expanded="false" hidden><svg class="icon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
+    <select id="model" aria-label="Model"></select>
+    <button id="csys" aria-controls="settings-system" aria-haspopup="dialog" class="act" type="button" title="Instructions for this chat" data-ic="prompt">Instructions</button>
+    <details id="chat-export" class="chat-export" hidden>
+      <summary>Export chat</summary>
+      <div class="row">
+        <button id="exmd" type="button">Markdown</button>
+        <button id="exone" type="button">JSON</button>
+      </div>
+    </details>
+    <div id="status" role="status">Connecting…</div>
+  </div>
+  <section id="dashboard" aria-labelledby="monitor-title">
+
+  <div class="intro">
+    <div><h1 id="monitor-title">Monitor</h1><p class="subtitle" id="dash-model">Waiting for the server</p></div>
+    <div class="status" id="dash-live-status"><span id="dash-state" class="chip">Connecting</span><span id="dash-device">—</span></div>
+  </div>
+  <div id="dash-access" hidden>
+    <p id="dash-access-error" class="note bad" role="status"></p>
+    <a class="access-link" id="dash-key-link" href="/settings/connections" data-settings-section="connection" hidden>Open Access settings</a>
+  </div>
+  <div class="overview" id="dash-overview">
+    <div class="rates" id="dash-rates">
+      <section class="card kpi kpi-decode"><h2 id="dash-decode-label">Last decode</h2><div class="rate" id="dash-decode">—</div><p class="unit">tokens / second</p><svg class="chart" id="dash-decode-chart" viewBox="0 0 220 60" preserveAspectRatio="none" role="img" aria-label="Live decode throughput over the last 60 seconds"></svg><div class="chart-axis" aria-hidden="true"><span>60 s ago</span><span>now</span></div><p class="rate-foot" id="dash-decode-note">No completed replies yet</p></section>
+      <section class="card kpi kpi-prefill"><h2>Last prefill</h2><div class="rate" id="dash-prefill">—</div><p class="unit">tokens / second</p><svg class="chart" id="dash-prefill-chart" viewBox="0 0 220 60" preserveAspectRatio="none" role="img" aria-label="Completed prompt averages over the last 60 seconds"></svg><div class="chart-axis" aria-hidden="true"><span>60 s ago</span><span>now</span></div><p class="rate-foot" id="dash-prefill-note">No prompt processed yet</p></section>
+      <section class="card kpi facts"><h2>Session</h2><dl id="dash-facts"></dl></section>
+    </div>
+    <section id="dash-system-card" class="card system-card" aria-labelledby="dash-system-title">
+      <div class="system-head"><div class="system-title"><h2 id="dash-system-title">System</h2><span id="dash-system-state">Waiting</span></div><div class="system-controls"><div role="group" aria-label="System history range"><button type="button" id="dash-system-60" aria-pressed="true">60 s</button><button type="button" id="dash-system-300" aria-pressed="false">5 min</button></div><button type="button" id="dash-system-pause" aria-pressed="false">Pause</button></div></div>
+      <div id="dash-memory"></div>
+      <div class="system-foot"><span id="dash-system-range">Last 60 seconds</span><span>Load · 0–100%</span></div>
+      <p class="system-note" id="dash-system-note">CPU / GPU / SSD: utilization · RAM / VRAM: used / total</p>
+    </section>
+  </div>
+  <section class="card" id="dash-expert-card"><div class="map-head"><h2>Expert activity</h2><span>Live · layer / expert</span></div><div id="dash-experts"></div></section>
+  <section class="card" id="dash-requests-card" aria-labelledby="dash-requests-title">
+    <div class="map-head"><h2 id="dash-requests-title">Recent requests</h2><a href="/logs" data-view="logs">Open logs</a></div>
+    <div class="table-wrap"><table class="tbl"><thead><tr><th>Time</th><th>Model</th><th class="r">Prompt → reply</th><th class="r">First token</th><th class="r">Decode</th><th>Finish</th></tr></thead><tbody id="dash-requests"></tbody></table></div>
+    <p class="note" id="dash-requests-empty">No requests yet</p>
+  </section>
+  <footer><span id="dash-refresh">Last 60 s · live decode · completed prompt averages</span></footer>
+
+  </section>
+  <section id="logs" aria-labelledby="logs-title" hidden>
+    <header class="logs-heading"><h1 id="logs-title">Logs</h1><p id="logs-retention" hidden></p></header>
+    <p id="logs-error" class="note bad" role="status" hidden></p>
+    <a class="access-link" id="logs-key-link" href="/settings/connections" data-settings-section="connection" hidden>Open Access settings</a>
+    <p id="logs-storage" class="note bad" role="status" hidden>Some requests could not be saved to disk.</p>
+    <div class="logs-layout" id="logs-layout">
+      <section class="logs-card" aria-labelledby="logs-list-title">
+        <header class="logs-list-head"><h2 id="logs-list-title">Requests</h2>
+          <select id="logs-filter" aria-label="Filter requests"><option value="all">All requests</option><option value="active">In progress</option><option value="problem">Failed or interrupted</option></select>
+        </header>
+        <div id="logs-rows"></div>
+        <p id="logs-empty" class="note" hidden></p>
+      </section>
+      <section class="logs-card" aria-label="Request details">
+        <p id="logs-placeholder" class="note">Loading requests…</p>
+        <div id="logs-detail" hidden>
+          <header class="logs-detail-head"><h2 id="logs-model"></h2><span id="logs-state" class="log-state"></span></header>
+          <p id="logs-meta"></p><p id="logs-finish"></p>
+          <p id="logs-request-error" class="note bad" hidden></p>
+          <p id="logs-truncated" class="note" hidden>Some content exceeded the logging limit.</p>
+          <details class="log-section" open><summary>Request body</summary><pre id="logs-request" tabindex="0"></pre></details>
+          <section class="log-section"><h3>Reasoning</h3><pre id="logs-reasoning" tabindex="0"></pre></section>
+          <section class="log-section"><h3>Response</h3><pre id="logs-response" tabindex="0"></pre></section>
+          <section class="log-section" id="logs-tools-section" hidden><h3>Tool calls</h3><pre id="logs-tools" tabindex="0"></pre></section>
+        </div>
+      </section>
+    </div>
+  </section>
+  <section id="settings" aria-labelledby="settings-title" hidden>
+    <header class="settings-heading"><h1 id="settings-title">Settings</h1></header>
+    <section id="settings-models" class="settings-pane" hidden aria-labelledby="settings-models-title">
+      <header><h2 id="settings-models-title">Models</h2></header>
+      <div class="settings-body">
+        <section class="settings-group" aria-labelledby="installed-models">
+          <h3 id="installed-models">Installed models</h3>
+          <div id="local"></div>
+          <p class="note" id="dir"></p>
+        </section>
+        <details class="settings-group" id="add-model" open>
+          <summary>Add model</summary>
+          <label for="repo">Hugging Face repository</label>
+          <div class="row">
+            <input id="repo" placeholder="owner/repo or URL" autocomplete="off">
+            <button id="lookup" type="button" data-ic="search">Show files</button>
+          </div>
+          <div class="row" id="pick" hidden>
+            <select id="files" aria-label="GGUF file"></select>
+            <button id="get" class="primary" type="button" data-ic="down">Download</button>
+          </div>
+          <div id="dl" hidden><progress id="bar" max="1" value="0" aria-label="Model download"></progress></div>
+          <div class="row settings-actions"><p class="note" id="dlnote" role="status"></p><button id="cancel" class="danger" type="button" hidden data-ic="x">Cancel download</button></div>
+          <label for="path">GGUF path on the server</label>
+          <div class="row">
+            <input id="path" list="paths" placeholder="/path/to/model.gguf" autocomplete="off" spellcheck="false">
+            <datalist id="paths"></datalist>
+            <button id="open" type="button">Load file</button>
+          </div>
+          <div class="row settings-actions" id="load-file-with-edits" hidden>
+            <button id="open-configured" type="button">Apply edits &amp; load file</button>
+          </div>
+        </details>
+        <section class="settings-group" aria-labelledby="runtime-title">
+          <h3 id="runtime-title">Runtime settings</h3>
+          <p class="note">Server-wide. Applies after reload.</p>
+          <fieldset id="runtime-controls" aria-labelledby="runtime-title" disabled>
+            <div class="row">
+              <div><label for="ectx">Context window (tokens)</label><input id="ectx" type="number" min="256" max="1048576" step="1" value="4096"></div>
+            </div>
+            <details id="gpu-runtime" hidden>
+              <summary>Advanced runtime</summary>
+              <div class="row">
+                <div><label for="ekv">KV cache format</label><select id="ekv"><option value="f16">f16</option><option value="q8">q8</option><option value="q4">q4</option><option value="q2">q2</option></select></div>
+                <div><label for="ecache">Chat cache (MB)</label><input id="ecache" type="number" min="0" max="1048576" step="1"></div>
+                <div><label for="emargin">VRAM reserve (MB)</label><input id="emargin" type="number" min="0" max="1048576" step="1"></div>
+              </div>
+              <p class="note">Smaller KV formats use less memory.</p>
+              <div class="row">
+                <div><label for="emtp">MTP drafts</label><input id="emtp" type="number" min="0" max="8" step="1" placeholder="Auto"></div>
+                <div><label for="echunk">Prefill chunk (tokens)</label><input id="echunk" type="number" min="0" max="1048576" step="1" placeholder="Auto"></div>
+              </div>
+            </details>
+            <div id="runtime-target-row" hidden>
+              <label for="runtime-target">Model to load</label>
+              <select id="runtime-target"></select>
+            </div>
+            <div class="row settings-actions">
+              <button id="eapply" class="primary" type="button" disabled>Apply &amp; reload</button>
+              <button id="ereset" type="button" disabled>Discard</button>
+              <p class="note" id="enote" role="status"></p>
+            </div>
+            <div class="row settings-actions" id="ecal" hidden>
+              <button id="ecalb" type="button">Calibrate</button>
+              <p class="note">Replaces prefill and MTP values. Takes a few minutes.</p>
+            </div>
+          </fieldset>
+        </section>
+      </div>
+    </section>
+    <section id="settings-replies" class="settings-pane" hidden aria-labelledby="settings-replies-title">
+      <header><h2 id="settings-replies-title">Chat defaults</h2></header>
+      <div class="settings-body">
+        <section class="settings-group" aria-labelledby="chat-preset-title">
+          <h3 id="chat-preset-title">Presets</h3>
+          <p class="note">Saved in this browser. Applies to the next reply.</p>
+          <div class="row settings-actions">
+            <select id="preset" aria-label="Preset"></select>
+            <button id="papply" type="button" data-ic="check">Apply</button>
+            <button id="pdel" class="danger" type="button" data-ic="trash">Delete</button>
+          </div>
+          <details class="settings-actions" id="preset-save">
+            <summary>Save a preset</summary>
+            <div class="row">
+              <input id="pname" placeholder="Preset name" autocomplete="off" aria-label="Preset name">
+              <button id="psave" type="button" data-ic="plus">Save</button>
+            </div>
+          </details>
+          <p class="note" id="preset-note" role="status"></p>
+        </section>
+        <section class="settings-group" aria-labelledby="reply-defaults-title">
+          <h3 id="reply-defaults-title">Reply defaults</h3>
+          <label for="system">Default instructions</label>
+          <textarea id="system" rows="4"></textarea>
+          <p class="note">Chat instructions override this default.</p>
+          <div class="row">
+            <div><label for="maxtok">Reply limit (tokens)</label><input id="maxtok" type="number" min="1" step="1" value="4096"></div>
+            <div><label for="default-effort">Thinking effort</label><select id="default-effort"></select></div>
+          </div>
+        </section>
+        <details class="settings-group">
+          <summary>Advanced sampling</summary>
+          <div class="row">
+            <div><label for="temp">Temperature <output id="temp-o"></output></label><input id="temp" type="range" min="0" max="2" step="0.05" value="0.7"></div>
+            <div><label for="topp">Top p <output id="topp-o"></output></label><input id="topp" type="range" min="0" max="1" step="0.01" value="0"></div>
+            <div><label for="topk">Top k <output id="topk-o"></output></label><input id="topk" type="range" min="0" max="200" step="1" value="0"></div>
+          </div>
+          <label for="seed">Seed</label>
+          <input id="seed" type="number" min="0" step="1" placeholder="Server default">
+          <label for="stop">Stop strings</label>
+          <textarea id="stop" rows="2" placeholder="One per line, up to 16"></textarea>
+        </details>
+      </div>
+    </section>
+    <section id="settings-tools" class="settings-pane" hidden aria-labelledby="settings-tools-title">
+      <header><h2 id="settings-tools-title">Tools</h2></header>
+      <div class="settings-body">
+        <section class="settings-group" aria-labelledby="tool-availability-title">
+          <h3 id="tool-availability-title">MCP servers</h3>
+          <p class="note">Tool selections are saved in this browser.</p>
+          <div id="mcplist"></div>
+          <p class="note" id="mcpnote" role="status"></p>
+          <div class="row settings-actions"><button id="mcpreload" type="button" data-ic="regen">Reload servers</button></div>
+          <details class="settings-actions" id="mcpconfig" hidden>
+            <summary>Server config</summary>
+            <p class="note" id="mcppath"></p>
+            <p class="note">Reload after editing the file.</p>
+          </details>
+        </section>
+        <section class="settings-group" aria-labelledby="tool-permissions-title">
+          <h3 id="tool-permissions-title">Permissions</h3>
+          <label class="permission"><input id="mcpauto" type="checkbox">Run tools without asking</label>
+          <p class="note">Tools can access files and other apps.</p>
+          <details id="tool-limits">
+            <summary>Tool limits</summary>
+            <div class="row">
+              <div><label for="mcprounds">Rounds per reply</label><input id="mcprounds" type="number" min="1" max="50" step="1" value="8"></div>
+              <div><label for="mcpmax">Result limit (characters)</label><input id="mcpmax" type="number" min="1000" step="1000" value="16000"></div>
+            </div>
+          </details>
+        </section>
+      </div>
+    </section>
+    <section id="settings-connection" class="settings-pane" hidden aria-labelledby="settings-connection-title">
+      <header><h2 id="settings-connection-title">Access</h2></header>
+      <div class="settings-body">
+        <section class="settings-group" aria-labelledby="api-endpoint-title">
+          <h3 id="api-endpoint-title">OpenAI-compatible endpoint</h3>
+          <div class="row">
+            <input id="base" type="url" aria-labelledby="api-endpoint-title" readonly>
+            <button id="copy-base" type="button">Copy URL</button>
+          </div>
+          <p class="note" id="copy-base-note" role="status"></p>
+        </section>
+        <section class="settings-group" aria-labelledby="api-browser-title">
+          <h3 id="api-browser-title">Browser connection</h3>
+          <label for="key">Server API key</label>
+          <input id="key" type="password" autocomplete="off" placeholder="If required">
+          <p class="note">Saved in this browser.</p>
+          <p class="note" id="api-access-status" role="status"></p>
+        </section>
+      </div>
+    </section>
+  </section>
+  <div id="chat"><p id="chat-empty">Start a conversation</p><div id="msgs"></div></div>
+  <form id="form">
+    <div class="box">
+      <div class="line"><span aria-hidden="true">&gt;</span><textarea id="input" rows="1" placeholder="Message" aria-label="Message"></textarea></div>
+      <div id="preview" hidden></div>
+      <div class="tools">
+        <button id="attach" type="button" title="Attach an image" data-ic="image">Image</button>
+        <input id="file" type="file" accept="image/*" hidden>
+        <div class="thinking-control" title="Thinking effort applies to the next reply on supported models.">
+          <span>Think</span>
+          <select id="effort" aria-label="Thinking effort">
+            <option value="off">Off</option>
+            <option value="low">Low</option>
+            <option value="high">High</option>
+            <option value="xhigh">Extra high</option>
+          </select>
+        </div>
+        <label id="toolsl" hidden title="Use enabled MCP tools in the next reply."><input id="tools" type="checkbox"><span id="toolsn">Tools</span></label>
+        <span class="hint">Enter sends, Shift+Enter adds a line</span>
+        <button id="send" class="primary" type="submit" data-ic="send">Send</button>
+      </div>
+    </div>
+  </form>
+</div>
+
+<aside id="panel" aria-label="Chat details" tabindex="-1">
+  <section>
+    <h3 id="model-scope">Reply model</h3>
+    <strong id="reply-model">–</strong><small id="reply-runtime"></small>
+  </section>
+  <section>
+    <h3><span id="reply-title">Last reply</span><small id="lastat"></small></h3>
+    <p class="speed"><strong id="dec">–</strong> <span class="unit">tok/s · decode</span></p>
+    <dl><dt>First token</dt><dd id="ttft">–</dd><dt>Total time</dt><dd id="elapsed">–</dd></dl>
+  </section>
+  <section>
+    <h3>Turn receipt</h3><dl id="lastinfo"></dl>
+  </section>
+  <section>
+    <h3>Context window <small id="ctxpct"></small></h3>
+    <div class="sample" id="sample" role="img" aria-label="Context usage unavailable"></div>
+    <div class="legend" id="legend"></div>
+  </section>
+  <section>
+    <h3>Reproduce</h3>
+    <details><summary>Sampling values</summary><dl id="reply-sampler"></dl></details>
+  </section>
+</aside>
+
+<dialog id="settings-system" class="settings-dialog" aria-labelledby="settings-system-title">
+  <header>
+    <h2 id="settings-system-title">Chat instructions</h2>
+    <button class="ghost" type="button" data-close-settings data-ic="x" aria-label="Close chat instructions"></button>
+  </header>
+  <div class="settings-body">
+    <label for="csystem">Instructions for this chat</label>
+    <textarea id="csystem" rows="3"></textarea>
+    <p class="note">Leave blank to use Chat defaults.</p>
+  </div>
+</dialog>
+
+<script>
+const $ = id => document.getElementById(id);
+function previousStoragePrefix() {
+  try {
+    const prefixes = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (!key?.endsWith('.chats') || key.startsWith('spark.')) continue;
+      let chats;
+      try { chats = JSON.parse(localStorage.getItem(key)); } catch { continue; }
+      if (!Array.isArray(chats) || !chats.length || !chats.every(c => c && typeof c.id === 'string' && typeof c.title === 'string' && Array.isArray(c.msgs))) continue;
+      const prefix = key.slice(0, -'chats'.length), current = localStorage.getItem(prefix + 'cur');
+      if (current !== null && (!current || chats.some(c => c.id === current))) prefixes.push(prefix);
+    }
+    return prefixes.length === 1 ? prefixes[0] : null;
+  } catch { return null; }
+}
+const store = {
+  previous: previousStoragePrefix(),
+  get(k, d) {
+    try {
+      let v = localStorage.getItem('spark.' + k);
+      if (v === null && this.previous) {
+        v = localStorage.getItem(this.previous + k);
+        if (v !== null) { try { localStorage.setItem('spark.' + k, v); } catch {} }
+      }
+      return v === null ? d : v;
+    } catch { return d; }
+  },
+  set(k, v) { try { localStorage.setItem('spark.' + k, v); return true; } catch { return false; } },
+};
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const gb = n => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + ' GB' : (n / 2 ** 20).toFixed(0) + ' MB';
+const num = n => n >= 1e6 ? (n / 1e6).toFixed(2) + 'M' : n >= 1e4 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n));
+const secs = s => s < 1 ? Math.round(s * 1000) + ' ms' : s < 60 ? s.toFixed(1) + ' s' : Math.floor(s / 60) + ' min ' + Math.round(s % 60) + ' s';
+const ago = t => { const s = Date.now() / 1000 - t; return s < 60 ? 'just now' : s < 3600 ? Math.floor(s / 60) + ' min ago' : Math.floor(s / 3600) + ' h ago'; };
+const opt = (value, text) => { const o = document.createElement('option'); o.value = value; o.textContent = text; return o; };
+const dl = rows => rows.filter(r => r && r[1] != null && r[1] !== '').map(([k, v]) => `<dt>${esc(k)}</dt><dd title="${esc(v)}">${esc(v)}</dd>`).join('');
+
+// Settings kept in this browser.
+// Icons: 24 px grid, drawn with the text colour.
+const IC = {
+  plus: '<path d="M12 5v14M5 12h14"/>', x: '<path d="M6 6l12 12M18 6L6 18"/>', check: '<path d="M5 12l5 5 9-10"/>', chev: '<path d="M6 9l6 6 6-6"/>',
+  copy: '<rect x="9" y="9" width="11" height="11" rx="1"/><path d="M5 15V5a1 1 0 0 1 1-1h10"/>', edit: '<path d="M4 20h4L19 9l-4-4L4 16z"/>',
+  regen: '<path d="M20 11a8 8 0 1 0-2.3 6.7M20 4v7h-7"/>', cont: '<path d="M5 5l9 7-9 7zM19 5v14"/>', trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  sliders: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>', prompt: '<path d="M5 8l4 4-4 4M12 16h7"/>',
+  image: '<rect x="3" y="5" width="18" height="14" rx="1"/><path d="M3 17l5-5 4 4 3-3 6 6"/>', send: '<path d="M5 12h14M13 6l6 6-6 6"/>', stop: '<rect x="7" y="7" width="10" height="10"/>',
+  down: '<path d="M12 4v11M7 11l5 5 5-5M5 20h14"/>', up: '<path d="M12 16V5M7 9l5-5 5 5M5 20h14"/>', search: '<circle cx="11" cy="11" r="6"/><path d="M16 16l4 4"/>',
+};
+const ic = n => `<svg class="icon" viewBox="0 0 24 24" aria-hidden="true">${IC[n]}</svg>`;
+for (const b of document.querySelectorAll('[data-ic]')) b.insertAdjacentHTML('afterbegin', ic(b.dataset.ic));
+const act = (icon, label, title) => { const b = el('button', 'act' + (label ? '' : ' only'), ic(icon) + esc(label)); b.type = 'button'; if (title) { b.title = title; b.setAttribute('aria-label', title); } return b; };
+
+// Themed stand-in for a <select>. The select stays, hidden, as the holder of the options and the value; `row` draws one
+// option. Options with an empty value are placeholders: shown on the button, not in the list. After setting the value
+// or `disabled` from code, call select.sync(); a change of the options is noticed without it.
+function drop(sel, row = o => esc(o.textContent)) {
+  const box = el('div', 'drop'), btn = el('button', 'dropbtn'), list = el('div', 'droplist');
+  btn.type = 'button'; btn.setAttribute('aria-haspopup', 'listbox'); btn.setAttribute('aria-label', sel.getAttribute('aria-label'));
+  list.setAttribute('role', 'listbox'); list.hidden = true;
+  sel.hidden = true; sel.after(box); box.append(btn, list);
+  const open = on => { list.hidden = !on; btn.setAttribute('aria-expanded', on); };
+  sel.sync = () => {
+    btn.innerHTML = `<span>${esc(sel.selectedOptions[0]?.textContent || '')}</span>${ic('chev')}`; btn.disabled = sel.disabled;
+    list.replaceChildren(...[...sel.options].filter(o => o.value !== '').map(o => {
+      const b = el('button', o.selected ? 'on' : '', row(o)); b.type = 'button'; b.setAttribute('role', 'option'); b.setAttribute('aria-selected', o.selected);
+      b.onclick = () => { sel.value = o.value; open(false); sel.sync(); sel.dispatchEvent(new Event('change', { bubbles: true })); btn.focus(); };
+      return b;
+    }));
+  };
+  btn.onclick = () => { if (!list.children.length) return; open(list.hidden); if (!list.hidden) (list.querySelector('.on') || list.firstChild).focus(); };
+  box.onkeydown = e => {
+    if (list.hidden) return;
+    if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); open(false); btn.focus(); }
+    const step = e.key === 'ArrowDown' ? 'nextSibling' : e.key === 'ArrowUp' ? 'previousSibling' : '';
+    if (step && list.contains(document.activeElement)) { e.preventDefault(); document.activeElement[step]?.focus(); }
+  };
+  document.addEventListener('click', e => { if (!box.contains(e.target)) open(false); });
+  new MutationObserver(sel.sync).observe(sel, { childList: true });
+  sel.sync();
+}
+
+// Sliders show their value next to the label; top_p and top_k at 0 mean "not sent".
+const maxReplyTokens = () => Number($('maxtok').value) || 4096;
+const SHOW = { temp: v => v ? v.toFixed(2) : '0 (greedy)', topp: v => v ? v.toFixed(2) : 'Server default', topk: v => v || 'Server default' };
+const setv = (id, v) => { $(id).value = $(id).type === 'range' && v === '' ? 0 : v; if (SHOW[id]) $(id + '-o').textContent = SHOW[id](Number($(id).value)); };
+for (const id of ['system', 'temp', 'maxtok', 'topp', 'topk', 'seed', 'stop', 'key']) { setv(id, store.get(id, $(id).value)); $(id).addEventListener('input', () => { store.set(id, $(id).value); setv(id, $(id).value); }); }
+const THINKING_EFFORTS = ['off', 'low', 'high', 'xhigh'];
+function savedThinkingEffort() {
+  const saved = store.get('reasoning_effort', '');
+  return THINKING_EFFORTS.includes(saved) ? saved : store.get('think', '0') === '1' ? 'high' : 'off';
+}
+$('default-effort').replaceChildren(...[...$('effort').options].map(o => opt(o.value, o.textContent)));
+function setThinkingEffort(value, save = true) {
+  if (!THINKING_EFFORTS.includes(value)) return;
+  $('effort').value = $('default-effort').value = value;
+  $('effort').sync();
+  if (save) store.set('reasoning_effort', value);
+}
+drop($('effort'));
+setThinkingEffort(savedThinkingEffort(), false);
+for (const id of ['effort', 'default-effort']) $(id).onchange = () => setThinkingEffort($(id).value);
+function thinkingOptions() {
+  const effort = $('effort').value;
+  // `none` is accepted by Qwen4 and the other effort-aware model families.
+  return { reasoning_effort: effort === 'off' ? 'none' : effort, chat_template_kwargs: { enable_thinking: effort !== 'off' } };
+}
+$('base').value = location.origin + '/v1';
+$('copy-base').onclick = async () => {
+  let copied = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText($('base').value);
+      copied = true;
+    }
+  } catch {}
+  if (!copied) {
+    $('base').focus();
+    $('base').select();
+    try { copied = document.execCommand('copy'); } catch {}
+  }
+  $('copy-base-note').textContent = copied ? 'URL copied.' : 'URL selected.';
+};
+const headers = () => {
+  const h = { 'Content-Type': 'application/json' };
+  if ($('key').value) h.Authorization = 'Bearer ' + $('key').value;
+  return h;
+};
+async function apiResponse(r) {
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error?.message || r.statusText), { status: r.status, type: j.error?.type });
+  return j;
+}
+async function api(path, body, signal) {
+  return apiResponse(await fetch(path, body ? { method: 'POST', headers: headers(), body: JSON.stringify(body), signal } : { headers: headers(), signal }));
+}
+let serverStatus = 'Connecting…', statusText = '', statusError = false;
+function renderStatus() {
+  $('status').textContent = statusText || serverStatus;
+  $('status').className = statusError ? 'bad' : '';
+}
+const status = (t, bad) => { statusText = t; statusError = !!bad; renderStatus(); };
+
+// MCP tools. The server runs them (GET /api/mcp, POST /api/mcp/call); which are on is kept in this browser.
+let mcp = { servers: [] };
+const mcpOff = new Set(JSON.parse(store.get('mcp.off', '[]')));          // "server" or "server/tool"
+const toolName = (s, t) => (s + '__' + t).replace(/[^A-Za-z0-9_-]/g, '_');
+// The enabled tools as the chat API takes them, and the way back from a model-facing name to its server.
+function toolset(servers = mcp.servers, off = mcpOff) {
+  const defs = [], by = {};
+  for (const s of servers) for (const t of s.tools || []) {
+    if (off.has(s.name) || off.has(s.name + '/' + t.name)) continue;
+    const name = toolName(s.name, t.name);
+    if (by[name]) continue;                                            // two names that sanitize alike: the first wins
+    by[name] = { server: s.name, tool: t.name };
+    defs.push({ type: 'function', function: { name, description: t.description || '', parameters: t.inputSchema || { type: 'object', properties: {} } } });
+  }
+  return { defs, by };
+}
+function mcpShow() {
+  const n = toolset().defs.length, any = mcp.servers.some(s => (s.tools || []).length);
+  $('toolsl').hidden = !any;
+  $('toolsn').textContent = n ? `Tools ${n}` : 'Tools';
+  $('mcpnote').textContent = mcp.error || (mcp.servers.length ? '' : 'No MCP servers configured.');
+  $('mcpnote').classList.toggle('bad', !!mcp.error);
+  $('mcpconfig').hidden = !mcp.path;
+  $('mcppath').textContent = mcp.path || '';
+  $('mcplist').replaceChildren(...mcp.servers.map(s => {
+    const d = el('div', 'srv'), row = (key, text, title) => {
+      const l = el('label'), c = el('input'); c.type = 'checkbox'; c.checked = !mcpOff.has(key);
+      c.onchange = () => { c.checked ? mcpOff.delete(key) : mcpOff.add(key); store.set('mcp.off', JSON.stringify([...mcpOff])); mcpShow(); };
+      const t = el('span'); t.textContent = text; if (title) l.title = title;
+      l.append(c, t); return l;
+    };
+    d.append(row(s.name, s.error ? `${s.name}: ${s.error}` : `${s.name} (${(s.tools || []).length} tools)`));
+    if (!mcpOff.has(s.name)) for (const t of s.tools || []) { const r = row(s.name + '/' + t.name, t.name, t.description); r.className = 't'; d.append(r); }
+    return d;
+  }));
+}
+async function mcpLoad(reload) {
+  try { mcp = await api(reload ? '/api/mcp/reload' : '/api/mcp', reload ? {} : undefined); } catch (e) { mcp = { servers: [], error: e.message }; }
+  mcpShow();
+}
+$('mcpreload').onclick = async () => {
+  $('mcpreload').disabled = true;
+  $('mcpnote').textContent = 'Reloading servers…';
+  await mcpLoad(true);
+  $('mcpreload').disabled = false;
+};
+for (const id of ['mcpauto', 'tools']) { $(id).checked = store.get(id, '') === '1'; $(id).onchange = () => store.set(id, $(id).checked ? '1' : ''); }
+for (const id of ['mcprounds', 'mcpmax']) { $(id).value = store.get(id, $(id).value); $(id).oninput = () => store.set(id, $(id).value); }
+
+// Shared settings stay in the main pane. Only per-chat instructions open over a conversation.
+const SETTINGS_SECTIONS = ['models', 'replies', 'tools', 'connection'];
+let settingsSection = store.get('settings.section', 'models');
+if (!SETTINGS_SECTIONS.includes(settingsSection)) settingsSection = 'models';
+function closeContext() {
+  document.body.classList.remove('showside');
+  $('menu').setAttribute('aria-expanded', 'false');
+  $('context-backdrop').hidden = true;
+}
+function openContext() {
+  document.body.classList.add('showside');
+  $('menu').setAttribute('aria-expanded', 'true');
+  $('context-backdrop').hidden = false;
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeContext(); });
+$('menu').onclick = () => { if (document.body.classList.contains('showside')) closeContext(); else openContext(); };
+$('context-close').onclick = $('context-backdrop').onclick = () => { closeContext(); $('menu').focus(); };
+function openSettings(name, push = true) {
+  if (name === 'system') {
+    const target = $('settings-system');
+    closeContext();
+    if (!target.open) target.showModal();
+    return;
+  }
+  if (!SETTINGS_SECTIONS.includes(name)) return;
+  settingsSection = name;
+  store.set('settings.section', name);
+  showSection('settings', push);
+}
+for (const button of document.querySelectorAll('[data-settings]')) button.onclick = () => openSettings(button.dataset.settings);
+for (const button of document.querySelectorAll('[data-close-settings]')) button.onclick = () => button.closest('dialog').close();
+$('settings-system').addEventListener('click', e => { if (e.target === $('settings-system')) $('settings-system').close(); });
+
+// Chats, kept in this browser: {id, title, at, system, msgs: [{role, content, think, thinkS, finish, meta, error, images}]}.
+let chats = [];
+try { chats = JSON.parse(store.get('chats', '[]')); } catch {}
+let cur = chats.find(c => c.id === store.get('cur', '')) || null;
+let busy = null;   // AbortController of the running reply
+let liveReply = null; // Per-request progress; never inferred from server-wide token totals.
+const save = () => { if (!store.set('chats', JSON.stringify(chats))) status('Browser storage is full: delete some chats to keep new ones', true); store.set('cur', cur?.id || ''); };
+
+// Request fields from the settings; empty ones are left to the server's flags.
+function sampler() {
+  const o = { temperature: Number($('temp').value) || 0, max_tokens: maxReplyTokens() }, v = id => $(id).value.trim();
+  if (+v('topp')) o.top_p = Number(v('topp'));
+  if (+v('topk')) o.top_k = Number(v('topk'));
+  if (v('seed')) o.seed = Number(v('seed'));
+  const stop = $('stop').value.split('\n').filter(Boolean).slice(0, 16);
+  if (stop.length) o.stop = stop;
+  return o;
+}
+// Presets: named sets of chat defaults.
+const PF = ['system', 'temp', 'maxtok', 'topp', 'topk', 'seed', 'stop'];
+let presets = [];
+try { presets = JSON.parse(store.get('presets', '[]')); } catch {}
+function presetActions() { $('papply').disabled = $('pdel').disabled = $('preset').value === ''; }
+function presetList() {
+  $('preset').replaceChildren(opt('', presets.length ? 'Choose a preset' : 'No presets yet'), ...presets.map((p, i) => opt(i, p.name)));
+  presetActions();
+}
+$('preset').onchange = presetActions;
+$('papply').onclick = () => {
+  const p = presets[$('preset').value]; if (!p) return;
+  for (const id of PF) { setv(id, p[id] ?? ''); store.set(id, $(id).value); }
+  setThinkingEffort(p.reasoning_effort);
+  $('preset-note').textContent = 'Preset applied.';
+};
+$('psave').onclick = () => {
+  const name = $('pname').value.trim();
+  if (!name) { $('pname').focus(); return; }
+  const p = { name, reasoning_effort: $('effort').value };
+  for (const id of PF) p[id] = $(id).value;
+  presets = presets.filter(x => x.name !== name).concat(p);
+  store.set('presets', JSON.stringify(presets)); presetList();
+  $('preset').value = presets.length - 1;
+  $('preset').sync();
+  presetActions();
+  $('pname').value = '';
+  $('preset-save').open = false;
+  $('preset-note').textContent = 'Preset saved.';
+};
+$('pdel').onclick = () => {
+  const i = $('preset').value; if (i === '') return;
+  presets.splice(i, 1); store.set('presets', JSON.stringify(presets)); presetList();
+  $('preset-note').textContent = 'Preset deleted.';
+};
+drop($('preset'));
+presetList();
+let nextSystem = '';   // per-chat instructions typed before the chat exists
+const sysMark = () => { $('csys').style.color = $('csystem').value.trim() ? 'var(--accent)' : ''; };
+$('csystem').oninput = () => { if (cur) { cur.system = $('csystem').value; save(); } else nextSystem = $('csystem').value; sysMark(); };
+$('csys').onclick = () => { openSettings('system'); $('csystem').focus(); };
+
+// Export and import.
+const download = (name, text, type) => { const a = el('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000); };
+const pack = list => JSON.stringify({ version: 1, chats: list }, null, 1);
+const chatMd = c => `# ${c.title}\n\n` + c.msgs.filter(m => (m.role === 'tool' || !m.error) && (m.content || m.role !== 'assistant')).map(m => m.role === 'tool' ? `**${m.error ? 'tool failed' : 'tool'} ${m.name}:**\n\n~~~\n${m.content}\n~~~` : `**${m.role === 'user' ? 'you' : 'model'}:**\n\n${m.content}`).join('\n\n---\n\n') + '\n';
+// Takes chats from an export file; an existing chat is replaced only by a newer one. Throws on any other file.
+function merge(text) {
+  const j = JSON.parse(text), inc = Array.isArray(j) ? j : j?.chats;
+  const okCall = c => c && typeof c.id === 'string' && typeof c.name === 'string' && typeof c.args === 'string';
+  const okMsg = m => m && ['user', 'assistant', 'tool'].includes(m.role) && typeof m.content === 'string' && (m.calls == null || Array.isArray(m.calls) && m.calls.every(okCall));
+  if (!Array.isArray(inc) || !inc.every(c => c && typeof c.id === 'string' && typeof c.title === 'string' && typeof c.at === 'number' && Array.isArray(c.msgs) && c.msgs.every(okMsg)))
+    throw new Error('Not a Spark chat export');
+  let n = 0;
+  for (const c of inc) {
+    // Images are shown with <img src>: only inline data is kept, so an imported file cannot make the page fetch a URL.
+    for (const m of c.msgs) if (m.images) m.images = Array.isArray(m.images) ? m.images.filter(u => typeof u === 'string' && u.startsWith('data:image/')) : [];
+    const k = chats.findIndex(x => x.id === c.id);
+    if (k < 0) { chats.push(c); n++; } else if (c.at > chats[k].at) { chats[k] = c; n++; }
+  }
+  return n;
+}
+const datanote = (t, bad) => { $('datanote').textContent = t; $('datanote').className = 'note' + (bad ? ' bad' : ''); };
+const fname = c => c.title.replace(/[^\w.-]+/g, '_').slice(0, 40) || 'chat';
+$('exmd').onclick = () => { if (cur) download(fname(cur) + '.md', chatMd(cur), 'text/markdown'); $('chat-export').open = false; };
+$('exone').onclick = () => { if (cur) download(fname(cur) + '.json', pack([cur]), 'application/json'); $('chat-export').open = false; };
+$('exall').onclick = () => download('spark-chats.json', pack(chats), 'application/json');
+$('imp').onclick = () => $('impfile').click();
+$('impfile').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = '';
+  if (!f) return;
+  try {
+    const n = merge(await f.text());
+    cur = chats.find(c => c.id === cur?.id) || null;
+    save(); show();
+    datanote(`${n} chat${n === 1 ? '' : 's'} imported.`);
+  } catch (err) { datanote('Import failed: ' + err.message, true); }
+};
+
+let pendingImages = [];
+function renderPreview() {
+  const p = $('preview');
+  p.replaceChildren(...pendingImages.map((url, i) => {
+    const d = el('div', 'thumb');
+    const img = el('img'); img.src = url; img.alt = 'Attached image';
+    const b = el('button', 'ghost', '×'); b.type = 'button'; b.title = 'Remove'; b.onclick = () => { pendingImages.splice(i, 1); renderPreview(); };
+    d.append(img, b);
+    return d;
+  }));
+  p.hidden = !pendingImages.length;
+}
+function addImage(url) {
+  if (pendingImages.length >= 4) { status('At most 4 images per message', true); return; }
+  if (!url.startsWith('data:image/')) return;
+  pendingImages.push(url);
+  renderPreview();
+}
+$('attach').onclick = () => $('file').click();
+$('file').onchange = e => {
+  for (const f of e.target.files || []) {
+    const r = new FileReader();
+    r.onload = () => addImage(r.result);
+    r.readAsDataURL(f);
+  }
+  e.target.value = '';
+};
+document.addEventListener('paste', e => {
+  for (const item of e.clipboardData?.items || []) {
+    if (item.type.startsWith('image/')) {
+      const f = item.getAsFile();
+      if (f) { const r = new FileReader(); r.onload = () => addImage(r.result); r.readAsDataURL(f); e.preventDefault(); }
+    }
+  }
+});
+
+function list() {
+  const q = $('find').value.trim().toLowerCase(), today = new Date(new Date().toDateString());
+  const day = t => { const diff = (today - new Date(new Date(t).toDateString())) / 864e5;
+    return diff < 1 ? 'Today' : diff < 2 ? 'Yesterday' : diff < 7 ? 'This week' : 'Earlier'; };
+  const box = $('list');
+  box.replaceChildren();
+  let last = '';
+  for (const c of [...chats].sort((a, b) => b.at - a.at)) {
+    if (q && !c.title.toLowerCase().includes(q) && !c.msgs.some(m => m.content.toLowerCase().includes(q))) continue;
+    const d = day(c.at);
+    if (d !== last) { box.append(el('div', 'day', d)); last = d; }
+    const it = el('div', 'item' + (c === cur ? ' on' : ''));
+    const a = el('a'); a.href = '#'; a.textContent = c.title;
+    a.onclick = e => { e.preventDefault(); if (busy) busy.abort(); cur = c; save(); show(); document.body.classList.remove('showside'); };
+    const ren = act('edit', '', 'Rename chat ' + c.title);
+    ren.onclick = () => rename(c, a);
+    const del = act('trash', '', 'Delete chat ' + c.title); del.classList.add('danger');
+    del.onclick = () => { if (c === cur) { if (busy) busy.abort(); cur = null; } chats = chats.filter(x => x !== c); save(); show(); };
+    it.append(a, ren, del);
+    box.append(it);
+  }
+  if (!box.childElementCount) box.append(el('div', 'day', q ? 'No chats match.' : 'Chats you start show up here.'));
+}
+$('find').oninput = list;
+function rename(c, a) {
+  const i = el('input'); i.value = c.title; i.setAttribute('aria-label', 'Chat name');
+  let done = false;
+  const end = keep => { if (done) return; done = true; if (keep && i.value.trim()) { c.title = i.value.trim().slice(0, 80); save(); } list(); };
+  i.onkeydown = e => { if (e.key === 'Enter') end(true); if (e.key === 'Escape') { e.stopPropagation(); end(false); } };
+  i.onblur = () => end(true);
+  a.replaceWith(i); i.focus(); i.select();
+}
+
+// Markdown subset: code fences, headings, rules, quotes, tables, nested lists, bold, italics, strikethrough,
+// inline code, links. Model text is escaped first; only the tags written here reach the page.
+function inline(s) {
+  return esc(s).replace(/`([^`\n]+)`/g, '<code>$1</code>').replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[^*\w])\*([^*\n]+)\*(?!\w)/g, '$1<em>$2</em>').replace(/~~([^~\n]+)~~/g, '<del>$1</del>')
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)"]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+}
+// ponytail: one generic tokenizer, not a grammar per language. Known miss: Rust lifetimes ('a) can read as a
+// string start. Swap in per-language rules only if that becomes a real complaint.
+const KW = new Set(('if else for while loop return function fn def class struct enum impl let const var mut pub use import from as in of match case switch break continue '
+  + 'try catch except finally throw raise new async await yield static void int float double char bool string true false null None nil self this type interface '
+  + 'extends implements package namespace public private protected lambda with not and or is elif do end then local where trait mod crate super unsafe go func defer').split(' '));
+const CM = { hash: /#[^\n]*/, dash: /--[^\n]*/, slash: /\/\/[^\n]*|\/\*[\s\S]*?\*\// };
+const REST = /("(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')|\b(\d[\w.]*)|\b([A-Za-z_]\w*)|([&<>"'])/;
+const HL = {};
+function hl(code, lang) {
+  if (!lang || /^(text|txt|plain|output|console|log|md|markdown)$/.test(lang)) return esc(code);
+  const kind = /^(py|python|sh|bash|zsh|fish|shell|rb|ruby|ya?ml|toml|perl|r|make|makefile|dockerfile|conf|ini|nix|ps1|powershell)$/.test(lang) ? 'hash' : /^(sql|lua|hs|haskell)$/.test(lang) ? 'dash' : 'slash';
+  const re = HL[kind] ||= new RegExp('(' + CM[kind].source + ')|' + REST.source, 'g');
+  return code.replace(re, (m, c, s, n, w, x) => c ? `<span class="c">${esc(c)}</span>` : s ? `<span class="s">${esc(s)}</span>`
+    : n ? `<span class="n">${n}</span>` : w ? (KW.has(w) ? `<span class="k">${w}</span>` : w) : esc(x));
+}
+const SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const cells = l => l.trim().replace(/^\||\|$/g, '').split('|').map(c => inline(c.trim()));
+// Math in model replies: $$...$$, \[...\] (shown on their own line) and $...$, \(...\) (inside the text) are taken
+// out before the markdown rules run and replaced by placeholders, so asterisks and backticks cannot mangle them;
+// KaTeX then turns each into typeset HTML. What KaTeX cannot read stays as the text that was typed, which is also
+// how math still streaming in looks until its closing $ arrives. A $ next to digits ("$5 and $10") is left alone.
+const tex = (code, display) => {
+  try { return katex.renderToString(code, { displayMode: display, throwOnError: false }); }
+  catch { return esc(code); }   // katex did not load, or the input is not text
+};
+function math(text) {
+  const found = [];
+  const hold = (code, display) => '\u0000' + found.push(tex(code.trim(), display)) + '\u0000';
+  return {
+    s: text
+      .replace(/\$\$([\s\S]+?)\$\$|\\\[([\s\S]+?)\\\]/g, (_, a, b) => hold(a ?? b, true))
+      .replace(/\$(?=\S)([^$\n]*[^\s$])?\$|\\\(([\s\S]+?)\\\)/g, (_, a, b) => hold(a ?? b ?? '', false)),
+    sub: html => html.replace(/\u0000(\d+)\u0000/g, (_, i) => found[i - 1] ?? _),   // unknown: a nested blocks() call owns it
+  };
+}
+// Text between code fences.
+function blocks(text) {
+  const m = math(text);
+  const L = m.s.split('\n'), stack = [];   // stack: open lists, { tag, indent }
+  let out = '', para = [];
+  const closeTo = n => { while (stack.length > n) out += `</li></${stack.pop().tag}>`; };
+  const flush = () => { if (para.length) { out += '<p>' + para.map(inline).join('<br>') + '</p>'; para = []; } };
+  for (let i = 0; i < L.length; i++) {
+    const l = L[i]; let m;
+    if (!l.trim()) { flush(); continue; }
+    if ((m = l.match(/^#{1,4}\s+(.*)/))) { flush(); closeTo(0); out += `<h3>${inline(m[1])}</h3>`; }
+    else if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(l)) { flush(); closeTo(0); out += '<hr>'; }
+    else if (/^\s*>/.test(l)) {
+      flush(); closeTo(0);
+      const q = [];
+      for (; i < L.length && /^\s*>/.test(L[i]); i++) q.push(L[i].replace(/^\s*>\s?/, ''));
+      i--;
+      out += `<blockquote>${blocks(q.join('\n'))}</blockquote>`;
+    } else if (l.includes('|') && SEP.test(L[i + 1] || '')) {
+      flush(); closeTo(0);
+      out += '<div class="tbl"><table><thead><tr>' + cells(l).map(c => `<th>${c}</th>`).join('') + '</tr></thead><tbody>';
+      for (i += 2; i < L.length && L[i].includes('|'); i++) out += '<tr>' + cells(L[i]).map(c => `<td>${c}</td>`).join('') + '</tr>';
+      i--;
+      out += '</tbody></table></div>';
+    } else if ((m = l.match(/^(\s*)(?:[-*+]|(\d+)[.)])\s+(.*)/))) {
+      flush();
+      const indent = m[1].length, tag = m[2] ? 'ol' : 'ul';
+      while (stack.length && indent < stack.at(-1).indent) closeTo(stack.length - 1);
+      const top = stack.at(-1);
+      if (top && indent === top.indent && tag === top.tag) out += '</li><li>';
+      else {
+        if (top && indent === top.indent) closeTo(stack.length - 1);
+        out += (tag === 'ol' && m[2] !== '1' ? `<ol start="${Number(m[2])}">` : `<${tag}>`) + '<li>';
+        stack.push({ tag, indent });
+      }
+      out += inline(m[3]);
+    } else if (stack.length && /^\s+/.test(l) && !para.length) out += '<br>' + inline(l.trim());
+    else { closeTo(0); para.push(l); }
+  }
+  flush(); closeTo(0);
+  return m.sub(out);
+}
+function md(s) {
+  return s.split(/^```/m).map((part, i) => {
+    if (!(i % 2)) return blocks(part);
+    const nl = part.indexOf('\n'), lang = nl < 0 ? '' : part.slice(0, nl).trim().toLowerCase(), code = nl < 0 ? '' : part.slice(nl + 1).replace(/\n$/, '');
+    return `<div class="code"><header><span>${esc(lang || 'code')}</span><button type="button" class="act copy">${ic('copy')}Copy</button></header><pre><code>${hl(code, lang)}</code></pre></div>`;
+  }).join('');
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('.copy');
+  if (!b) return;
+  const text = b.dataset.text ?? b.closest('.code').querySelector('code').textContent;
+  navigator.clipboard?.writeText(text).then(() => { const o = b.innerHTML; b.innerHTML = ic('check') + 'Copied'; setTimeout(() => b.innerHTML = o, 1200); });
+});
+
+// Thinking is shown folded above the answer.
+function body(node, m, live) {
+  const thinking = live && !m.content;
+  const label = thinking ? 'Thinking…' : m.thinkS ? `Thought ${secs(m.thinkS)}` : 'Thought';
+  const think = m.think ? `<details class="think"${thinking ? ' open' : ''}><summary>${label}</summary><div>${esc(m.think)}</div></details>` : '';
+  node.innerHTML = think + md(m.content);
+  if (!live) return;
+  const lastEl = node.lastElementChild;
+  (lastEl && !lastEl.matches('details') ? (lastEl.matches('ul, ol') ? lastEl.lastElementChild : lastEl.matches('.code') ? lastEl.querySelector('code') : lastEl) : node).classList.add('caret');
+}
+function metaLine(m, i, isLast) {
+  const d = el('div', 'meta');
+  for (const t of m.meta || []) d.append(el('span', '', esc(t)));
+  const btn = (icon, label, fn) => { const b = act(icon, label); if (fn) b.onclick = fn; d.append(b); return b; };
+  if (m.role === 'user') btn('edit', 'Edit', () => edit(i, d.parentElement));
+  else if (!m.error) { const c = btn('copy', 'Copy'); c.classList.add('copy'); c.dataset.text = m.content; }
+  if (isLast && m.role === 'assistant') {
+    btn('regen', 'Regenerate', regenerate);
+    // A reply cut inside its thinking has no answer text to continue.
+    if (!m.error && m.content && (m.finish === 'length' || m.finish === 'abort')) btn('cont', 'Continue', () => { if (!busy) reply(true); });
+  }
+  btn('trash', 'Delete', () => delMsg(i)).classList.add('danger');
+  return d;
+}
+function edit(i, node) {
+  if (busy) return;
+  const m = cur.msgs[i], ta = el('textarea'); ta.value = m.content; ta.rows = Math.min(12, m.content.split('\n').length + 1); ta.setAttribute('aria-label', 'Edit message');
+  const ok = act('send', 'Send'), no = act('x', 'Cancel');
+  ok.onclick = () => { const t = ta.value.trim(); if (!t || busy) return; m.content = t; cur.msgs.length = i + 1; cur.at = Date.now(); save(); reply(); };
+  no.onclick = show;
+  node.replaceChildren(ta, ok, no); ta.focus();
+}
+function delMsg(i) {
+  if (busy) return;
+  // A user message goes with its reply; a reply goes whole (tool calls and their results cannot stay without each other).
+  let n = 1;
+  if (cur.msgs[i].role !== 'user') while (i > 0 && cur.msgs[i - 1].role !== 'user') { i--; n++; }
+  while (cur.msgs[i + n] && cur.msgs[i + n].role !== 'user') n++;
+  cur.msgs.splice(i, n);
+  save(); show();
+}
+function show() {
+  list();
+  chatDetails();
+  $('csystem').value = cur ? cur.system || '' : nextSystem; sysMark();
+  $('chat-export').hidden = !cur;
+  $('chat-export').open = false;
+  const box = $('msgs');
+  box.replaceChildren();
+  const empty = !cur || !cur.msgs.length;
+  $('chat-empty').hidden = !empty;
+  if (empty) return;
+  cur.msgs.forEach((m, i) => {
+    if (m.role === 'user') {
+      const w = el('div', 'umsg'), d = el('div', 'u'); d.textContent = m.content;
+      for (const url of m.images || []) { const img = el('img'); img.src = url; img.alt = 'Attached image'; d.append(img); }
+      w.append(d, metaLine(m, i, false));
+      box.append(w); return;
+    }
+    if (m.role === 'tool') {
+      const d = el('details', 'tcall' + (m.error ? ' bad' : '')), s = el('summary'), p = el('pre');
+      const call = cur.msgs.slice(0, i).reverse().flatMap(x => x.calls || []).find(c => c.id === m.id);
+      s.textContent = `${m.error ? 'Tool failed' : 'Tool'}: ${m.name}`;
+      p.textContent = (call ? call.args + '\n\n' : '') + m.content;
+      d.append(s, p); box.append(d); return;
+    }
+    // A reply that only called tools has no text of its own: its tool blocks follow.
+    if (m.calls?.length && !m.content && !m.think) return;
+    const a = el('div', 'a' + (m.error ? ' error' : '')), b = el('div', 'body');
+    if (m.error) b.textContent = m.content; else body(b, m, false);
+    a.append(b, metaLine(m, i, i === cur.msgs.length - 1));
+    box.append(a);
+  });
+  $('chat').scrollTop = $('chat').scrollHeight;
+}
+$('new').onclick = () => { if (busy) busy.abort(); cur = null; pendingImages = []; renderPreview(); save(); show(); $('input').focus(); document.body.classList.remove('showside'); };
+
+// Asks for a reply to the chat. `cont` continues the last reply instead: the server takes an assistant message at the
+// end of the request as the start of its answer and returns only the new text.
+// The chat as the API takes it. `open` is the reply being continued (its thinking goes along).
+function wire(msgs, open) {
+  // `error` means two different things. On an assistant message the turn never happened, so there is nothing to send.
+  // On a tool message it means the tool failed, and that failure is the answer the model is waiting for: dropping it
+  // leaves the call unanswered, and a model with an unanswered call repeats the same call instead of noticing.
+  return msgs.filter(x => !x.error || x.role === 'tool').map(x => {
+    const imgs = x.images || [];
+    if (imgs.length) return { role: x.role, content: [{ type: 'text', text: x.content }, ...imgs.map(url => ({ type: 'image_url', image_url: { url } }))] };
+    // Say it is an error in the text too: a failed result otherwise looks like a payload that happens to be prose.
+    if (x.role === 'tool') return { role: 'tool', tool_call_id: x.id, content: x.error && !/^(Error: |The tool failed: )/.test(x.content) ? `Error: ${x.content}` : x.content };
+    if (x.calls?.length) return { role: 'assistant', content: x.content, tool_calls: x.calls.map(c => ({ id: c.id, type: 'function', function: { name: c.name, arguments: c.args || '{}' } })) };
+    return x === open && x.think ? { role: x.role, content: x.content, reasoning_content: x.think } : { role: x.role, content: x.content };
+  });
+}
+// `round` counts the tool rounds of this reply: after the model's tool calls ran, `reply` asks again with the results.
+async function reply(cont, round = 0) {
+  const chat = cur, sys = chat.system?.trim() || $('system').value.trim();
+  const m = cont ? chat.msgs.at(-1) : { role: 'assistant', content: '', think: '' };
+  if (cont) m.content = m.content.trimEnd();
+  const history = wire(chat.msgs, m), ts = !cont && $('tools').checked ? toolset() : { defs: [], by: {} };
+  if (!cont) chat.msgs.push(m);
+  show();
+  const b = $('msgs').lastElementChild.querySelector('.body');
+  $('msgs').lastElementChild.querySelector('.meta')?.remove();
+  if (cont) body(b, m, true); else b.innerHTML = '<span class="caret"></span>';
+  busy = new AbortController();
+  $('send').innerHTML = ic('stop') + 'Stop';
+  let usage = null, timings = null, tr = 0, t1 = 0, n = 0, err = null, finish = 'abort';
+  const t0 = performance.now();
+  const sampling = sampler();
+  const live = liveReply = { chat, sampling, started: t0, tokens: 0, decode_ms: 0, ttft_ms: null };
+  chatDetails();
+  try {
+    const r = await fetch('/v1/chat/completions', { method: 'POST', headers: headers(), signal: busy.signal, body: JSON.stringify({
+      messages: sys ? [{ role: 'system', content: sys }, ...history] : history,
+      stream: true, stream_options: { include_usage: true, include_progress: true }, ...sampling,
+      ...thinkingOptions(), ...(ts.defs.length ? { tools: ts.defs } : {}),
+    }) });
+    if (!r.ok) { const j = await r.json().catch(() => ({})); throw new Error(j.error?.message || r.statusText); }
+    const rd = r.body.getReader(), dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { value, done } = await rd.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf('\n\n')) >= 0) {
+        const line = buf.slice(0, i); buf = buf.slice(i + 2);
+        if (!line.startsWith('data: ') || line === 'data: [DONE]') continue;
+        const j = JSON.parse(line.slice(6)), c = j.choices?.[0], d = c?.delta || {};
+        if (j.error) throw new Error(j.error.message || 'Generation failed');
+        if (j.model) live.model = j.model;
+        if (j.spark_runtime) live.runtime = j.spark_runtime;
+        if (j.usage) usage = j.usage;
+        if (j.timings) timings = j.timings;
+        if (j.spark_progress) {
+          updateReplyProgress(live, j.spark_progress);
+          if (live.tokens > 0 && live.ttft_ms == null) live.ttft_ms = performance.now() - t0;
+          chatDetails();
+        }
+        if (c?.finish_reason) finish = c.finish_reason;
+        for (const t of d.tool_calls || []) {
+          const c = (m.calls ||= [])[t.index ?? m.calls.length] ||= { id: '', name: '', args: '' };
+          if (t.id) c.id = t.id;
+          if (t.function?.name) c.name += t.function.name;
+          if (t.function?.arguments) c.args += t.function.arguments;
+        }
+        if (!d.reasoning_content && !d.content) continue;
+        if (d.reasoning_content) { if (!tr) tr = performance.now(); m.think += d.reasoning_content; n++; }
+        if (d.content) {
+          if (!t1) { t1 = performance.now(); if (tr) m.thinkS = (t1 - tr) / 1000; }
+          m.content += d.content; n++;
+        }
+        if (live.ttft_ms == null && (tr || t1)) { live.ttft_ms = (tr || t1) - t0; chatDetails(); }
+        if (chat === cur && b.isConnected) {
+          body(b, m, true);
+          status(t1 ? `Writing… ${n} tokens` : 'Thinking…');
+          const ch = $('chat'); if (ch.scrollHeight - ch.scrollTop - ch.clientHeight < 160) ch.scrollTop = ch.scrollHeight;
+        }
+      }
+    }
+  } catch (e) { if (e.name !== 'AbortError') err = e.message; }
+  busy = null;
+  if (liveReply === live) liveReply = null;
+  $('send').innerHTML = ic('send') + 'Send';
+  const why = err === 'no model loaded' ? 'No model is loaded. Pick one in the list at the top.' : err === 'Failed to fetch' ? 'The server is not reachable. Is Spark still running?' : 'The server answered: ' + err;
+  status(err ? why : '', !!err);
+  const first = tr || t1;
+  m.finish = err ? 'error' : finish;
+  m.stats = {
+    model: live.model, runtime: live.runtime, sampling, ctx: live.runtime?.ctx,
+    prompt_tokens: usage?.prompt_tokens, cached_tokens: usage?.prompt_tokens_details?.cached_tokens ?? timings?.cache_n,
+    completion_tokens: usage?.completion_tokens ?? (live.tokens || null),
+    prefill_ms: timings?.prompt_ms, decode_ms: timings?.predicted_ms ?? (live.tokens > 1 ? live.decode_ms : null),
+    ttft_ms: live.ttft_ms, elapsed_ms: performance.now() - t0, at: Date.now() / 1000, finish: m.finish,
+  };
+  if (err && !m.content && !m.think) { m.error = true; m.content = why; }
+  else {
+    if (usage && first) {
+      const gen = (performance.now() - first) / 1000, k = usage.completion_tokens;
+      m.meta = [`${k} tok`, ...(k > 1 ? [`${((k - 1) / gen).toFixed(1)} tok/s`] : []), `TTFT ${secs((first - t0) / 1000)}`];
+    }
+  }
+  // Tool round: run each call, add its result as a tool message and ask again. A call that was not run (stopped,
+  // refused by the round limit, a reply cut inside the call) must not stay in the history without its result, so
+  // the calls are dropped then.
+  let again = false;
+  if (m.calls?.length) {
+    const max = +$('mcprounds').value || 8, cap = +$('mcpmax').value || 16000, results = [];
+    if (err || finish !== 'tool_calls') {}
+    else if (round >= max) status(`Stopped after ${max} tool rounds. Raise the limit in Tools settings.`, true);
+    else {
+      busy = new AbortController();
+      $('send').innerHTML = ic('stop') + 'Stop';
+      for (const c of m.calls) {
+        const at = ts.by[c.name];
+        let content, bad = true;
+        if (busy.signal.aborted) break;
+        if (!at) content = `There is no tool ${c.name}.`;
+        // ponytail: the browser's own confirm box; replace with an inline allow/deny row if it annoys.
+        else if (!$('mcpauto').checked && !confirm(`Run ${at.server} / ${at.tool}?\n\n${c.args}`)) content = 'The user did not allow this tool call.';
+        else {
+          status(`Running ${at.server} / ${at.tool}…`);
+          try {
+            let args = {}; try { args = JSON.parse(c.args || '{}'); } catch {}
+            // "stop" ends the wait here; the server still waits for the tool's answer (up to SPARK_MCP_TIMEOUT).
+            const r = await api('/api/mcp/call', { server: at.server, tool: at.tool, arguments: args }, busy.signal);
+            content = r.content.length > cap ? r.content.slice(0, cap) + `\n[cut: ${r.content.length - cap} more characters]` : r.content;
+            bad = r.is_error;
+          } catch (e) { content = 'The tool failed: ' + e.message; }
+        }
+        results.push({ role: 'tool', id: c.id, name: c.name, content, error: bad });
+      }
+      again = results.length === m.calls.length && !busy.signal.aborted;
+      busy = null;
+      $('send').innerHTML = ic('send') + 'Send';
+      status('');
+      if (again) chat.msgs.push(...results);
+    }
+    if (!again) {
+      delete m.calls;
+      if (!m.content && !m.think && !m.error) chat.msgs.splice(chat.msgs.indexOf(m), 1);   // nothing but the dropped calls
+    }
+  }
+  chat.at = Date.now();
+  save();
+  if (chat === cur) show(); else list();
+  stats();
+  if (again) return reply(false, round + 1);
+}
+function send(text) {
+  if (busy) return;
+  const images = pendingImages.splice(0);
+  renderPreview();
+  if (!text && !images.length) return;
+  if (!cur) { cur = { id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6), title: text.slice(0, 60) || 'Image', at: Date.now(), system: nextSystem, msgs: [] }; nextSystem = ''; chats.push(cur); }
+  cur.msgs.push({ role: 'user', content: text, images });
+  cur.at = Date.now();
+  save();
+  reply();
+}
+function regenerate() {
+  if (busy || !cur) return;
+  while (cur.msgs.length && cur.msgs.at(-1).role !== 'user') cur.msgs.pop();
+  if (cur.msgs.length) reply();
+}
+$('form').onsubmit = e => {
+  e.preventDefault();
+  if (busy) { busy.abort(); return; }
+  const t = $('input').value.trim();
+  if (!t && !pendingImages.length) return;
+  $('input').value = ''; $('input').style.height = '';
+  send(t);
+};
+$('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); $('form').requestSubmit(); } };
+$('input').oninput = () => { $('input').style.height = ''; $('input').style.height = $('input').scrollHeight + 'px'; };
+
+// Models: the server's models folder; picking one loads it (the request returns once loaded).
+// What a model file name says: parameter count, mixture of experts, quantization.
+function quantization(file) { return typeof file === 'string' ? file.match(/(?:^|[-_.])((?:I?Q\d|TQ\d)[A-Za-z0-9_]*|BF16|F16|F32)(?=$|[-.])/i)?.[1].toUpperCase() : undefined; }
+function tags(m, rec) {
+  const n = m.id.split('/').pop().replace(/\.gguf$/i, ''), t = [];
+  const size = n.match(/(?:^|[-_.])(\d+(?:\.\d+)?)[bB](?=$|[-_.])/), quant = quantization(n);
+  if (rec) t.push('<i class="rec">Recommended</i>');
+  if (size) t.push(`<i>${size[1]}B</i>`);
+  if (/(?:^|[-_.])A\d+(?:\.\d+)?B(?=$|[-_.])/i.test(n)) t.push('<i title="Mixture of experts">MoE</i>');
+  if (quant) t.push(`<i>${esc(quant)}</i>`);
+  if (m.image != null) t.push(`<i>${m.image ? 'Text + image' : 'Text'}</i>`);
+  return t.join('');
+}
+// ponytail: an estimate from the file size against this computer's memory, not a measured run. Ask the server for a
+// real placement only if this proves misleading.
+function fit(bytes) {
+  const s = lastStats, v = s?.vram?.[1] || 0, r = s?.system?.ram_total || 0;
+  if (!v && !r) return ['', ''];
+  if (v && bytes * 1.1 <= v) return ['ok', 'Fits the GPU'];
+  if (bytes <= v + r * .8) return ['mid', v ? 'GPU + RAM' : 'Fits RAM'];
+  return ['no', 'Larger than memory: slow'];
+}
+function modelRow(m, rec) {
+  const [cls, text] = fit(m.bytes);
+  return `<span class="mrow" title="${esc(m.id)}"><b>${esc(m.id.split('/').pop().replace(/\.gguf$/i, ''))}</b><span class="sz">${gb(m.bytes)}</span>`
+    + `<span class="tags">${tags(m, rec)}</span><span class="fit ${cls}" title="Estimate from the file size">${text}</span></span>`;
+}
+// The largest model that fits the graphics card, else the smallest that fits in memory (least spill to RAM).
+function best(list) {
+  const of = (want, sign) => list.filter(m => fit(m.bytes)[0] === want).sort((a, b) => sign * (a.bytes - b.bytes))[0];
+  return of('ok', -1) || of('mid', 1);
+}
+let known = [], hfFiles = [];   // models on this computer; files of the Hugging Face repo that was looked up
+let modelsGeneration = 0, modelsPending = 0, modelsState = '';
+const modelState = s => JSON.stringify([s?.model, s?.model_file, s?.loading, s?.unloaded]);
+drop($('model'), o => { const m = known.find(m => m.id === o.value); return m ? modelRow(m, m === best(known)) : esc(o.textContent); });
+drop($('files'), o => { const f = hfFiles.find(f => f.file === o.value); return f ? modelRow({ id: f.file, bytes: f.bytes }, f === best(hfFiles)) : esc(o.textContent); });
+// Keep runtime edits in this page until an explicit Apply or Calibrate.
+const EO = { ectx: 'ctx', emtp: 'mtp', ekv: 'kv', ecache: 'cache_ram', emargin: 'vram_margin', echunk: 'chunk' };
+let engineSettings = null, loadingModel = false;
+drop($('ekv'));
+for (const id in EO) for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => {
+  const field = $(id);
+  if (field.value && field.value !== field.dataset.applied) field.dataset.dirty = '1';
+  else {
+    delete field.dataset.dirty;
+    if (ev === 'change' && !field.value) setv(id, field.dataset.applied ?? '');
+  }
+  updateRuntime();
+});
+
+function engineOpts() {
+  const options = {};
+  for (const [id, key] of Object.entries(EO)) {
+    if ($(id).dataset.dirty) options[key] = id === 'ekv' ? $(id).value : Number($(id).value);
+  }
+  return options;
+}
+
+function updateRuntime() {
+  const pending = Object.keys(engineOpts()).length > 0;
+  const loaded = known.find(m => m.loaded);
+  $('runtime-controls').disabled = loadingModel || !engineSettings;
+  $('runtime-target-row').hidden = !!loaded || !pending || !known.length;
+  $('load-file-with-edits').hidden = !pending || !modelFilePath();
+  $('open-configured').disabled = loadingModel;
+  $('eapply').disabled = !pending || !(loaded || $('runtime-target').value);
+  $('eapply').textContent = loaded ? 'Apply & reload' : 'Apply & load';
+  $('ereset').disabled = !pending;
+  $('ecalb').textContent = pending ? 'Apply & calibrate' : 'Calibrate';
+  const note = pending ? 'Unapplied changes.' : engineSettings?.gpu === false ? 'CPU mode. Only context applies.' : '';
+  if ($('enote').textContent !== note) $('enote').textContent = note;
+}
+
+function showOpts(options) {
+  if (!options) return;
+  engineSettings = options;
+  $('ectx').max = Math.min(1048576, Math.max(options.ctx_train || 262144, options.ctx || 4096));
+  for (const [id, key] of Object.entries(EO)) {
+    const field = $(id), value = options[key] ?? '';
+    const applied = field.type === 'number' && value !== '' && !Number.isFinite(Number(value)) ? '' : String(value);
+    field.dataset.applied = applied;
+    if (!field.dataset.dirty || field.value === applied) {
+      delete field.dataset.dirty;
+      setv(id, applied);
+    }
+  }
+  $('emargin').placeholder = $('emargin').dataset.applied === '' && options.vram_margin ? 'Per-device' : '';
+  $('ekv').sync();
+  $('gpu-runtime').hidden = !options.gpu;
+  $('ecal').hidden = options.calibrated !== false;
+  updateRuntime();
+}
+
+$('runtime-target').onchange = updateRuntime;
+$('eapply').onclick = () => {
+  const target = known.find(m => m.loaded)?.id || $('runtime-target').value;
+  if (target) load(target, { mode: 'apply' });
+};
+$('ereset').onclick = () => {
+  for (const id in EO) delete $(id).dataset.dirty;
+  showOpts(engineSettings);
+};
+$('ecalb').onclick = () => {
+  const loaded = known.find(m => m.loaded);
+  if (loaded) load(loaded.id, { mode: 'calibrate' });
+};
+
+function showModels() {
+  const loaded = known.find(m => m.loaded), top = best(known);
+  const label = m => m.id.split(/[\\/]/).pop().replace(/\.gguf$/i, '');
+  $('model').replaceChildren(...(loaded ? [] : [opt('', known.length ? 'Choose a model' : 'No models yet')]),
+    ...known.map(m => opt(m.id, `${label(m)}  ${gb(m.bytes)}`)));
+  $('model').value = loaded ? loaded.id : '';
+  $('model').sync();
+  const select = $('runtime-target'), selected = select.value;
+  select.replaceChildren(...known.map(m => opt(m.id, label(m))));
+  if (known.some(m => m.id === selected)) select.value = selected;
+  $('local').replaceChildren(...known.map(m => {
+    const d = el('div', '', modelRow(m, m === top));
+    const b = el('button', m.loaded ? '' : 'primary', m.loaded ? ic('check') + 'Loaded' : 'Load'); b.type = 'button'; b.disabled = m.loaded;
+    b.onclick = () => { load(m.id); };
+    d.append(b);
+    return d;
+  }));
+  if (!known.length) $('local').append(el('p', 'note', 'No models installed.'));
+  updateRuntime();
+}
+
+function showApiAccess(message, error = false) {
+  $('api-access-status').textContent = message;
+  $('api-access-status').classList.toggle('bad', error);
+}
+async function models() {
+  const generation = ++modelsGeneration, state = modelState(lastStats);
+  let j;
+  modelsPending++;
+  try { j = await api('/api/models'); } catch (e) {
+    if (generation === modelsGeneration) {
+      const message = e.message === 'Failed to fetch' ? 'Server unreachable.'
+        : e.status === 401 ? 'Key access · Enter a valid server key.' : e.message;
+      if (e.status === 401 || e.status === 403) {
+        known = [];
+        engineSettings = null;
+        showModels();
+      }
+      showApiAccess(message, true);
+      status(message, true);
+    }
+    return;
+  } finally { modelsPending--; }
+  if (generation !== modelsGeneration || state !== modelState(lastStats)) return;
+  modelsState = state;
+  known = j.models;
+  showOpts(j.options);
+  showModels();
+  if (statusError && statusText === $('api-access-status').textContent) status('');
+  showApiAccess(j.key_required ? 'Key access · Connected.' : 'Local access · No API key required.');
+  const loaded = known.find(m => m.loaded);
+  $('dir').textContent = j.dir || '';
+  if (!$('status').classList.contains('bad') && !busy) status(!loaded && j.models.length ? 'Choose a model' : '');
+  if (!cur || !cur.msgs.length) show();
+}
+
+async function load(id, { mode, path } = {}) {
+  if (loadingModel) return;
+  const calibrate = mode === 'calibrate';
+  const options = mode ? engineOpts() : {};
+  if (calibrate) { delete options.chunk; delete options.mtp; }
+  for (const [field, key] of Object.entries(EO)) {
+    if (!Object.hasOwn(options, key) || $(field).checkValidity()) continue;
+    if ($('gpu-runtime').contains($(field))) $('gpu-runtime').open = true;
+    $(field).reportValidity();
+    return;
+  }
+  const body = { model: id };
+  if (path) body.path = path;
+  if (mode) body.options = options;
+  if (calibrate) body.calibrate = true;
+
+  ++modelsGeneration;
+  loadingModel = true;
+  $('model').value = id;
+  $('model').disabled = $('send').disabled = true;
+  $('model').sync();
+  updateRuntime();
+  status(calibrate ? 'Calibrating model…' : 'Loading model…');
+  stats();
+  try {
+    await api('/api/load', body);
+    status('');
+    if (path) { store.set('paths', JSON.stringify([path, ...paths().filter(p => p !== path)].slice(0, 8))); $('path').value = ''; showPaths(); }
+    if (mode) for (const field in EO) delete $(field).dataset.dirty;
+  } catch (e) { status(e.message, true); }
+  loadingModel = false;
+  $('model').disabled = $('send').disabled = false;
+  $('model').sync();
+  updateRuntime();
+  models();
+  stats();
+}
+$('model').onchange = () => $('model').value && load($('model').value);
+// Files loaded by path: the server lists them only until it stops, so this browser keeps the last few to offer again.
+const paths = () => { try { return JSON.parse(store.get('paths', '[]')); } catch { return []; } };
+const showPaths = () => $('paths').replaceChildren(...paths().map(p => opt(p, p)));
+showPaths();
+// Windows "Copy as path" puts quotes around the path.
+function modelFilePath() { return $('path').value.trim().replace(/^"(.*)"$/, '$1'); }
+$('open').onclick = () => { const path = modelFilePath(); if (path) load(path, { path }); };
+$('open-configured').onclick = () => { const path = modelFilePath(); if (path) load(path, { path, mode: 'apply' }); };
+$('path').oninput = updateRuntime;
+$('path').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('open').click(); } };
+$('key').addEventListener('change', () => { models(); stats(); mcpLoad(); logs.refresh(); });
+
+// Hugging Face downloads.
+const dlnote = (t, bad) => { $('dlnote').textContent = t; $('dlnote').className = 'note' + (bad ? ' bad' : ''); };
+const repo = () => $('repo').value.trim().replace(/^https?:\/\/huggingface\.co\//, '').split(/[/?#]/).slice(0, 2).join('/');
+let shownRepo = '';
+$('repo').oninput = () => { $('pick').hidden = true; };
+$('lookup').onclick = async () => {
+  const name = repo();
+  if (!name.includes('/')) { dlnote('Enter a repository name or URL.', true); $('repo').focus(); return; }
+  $('lookup').disabled = true;
+  $('pick').hidden = true;
+  dlnote('Finding GGUF files…');
+  try {
+    const j = await api('/api/hf/files', { repo: name });
+    if (repo() !== name) { dlnote(''); return; }
+    shownRepo = name;
+    hfFiles = j.files;
+    $('files').replaceChildren(...j.files.map(f => opt(f.file, `${f.file}  ${gb(f.bytes)}`)));
+    $('pick').hidden = !j.files.length;
+    dlnote(j.files.length ? '' : 'No GGUF files found.', !j.files.length);
+  } catch (e) { dlnote(e.message, true); }
+  finally { $('lookup').disabled = false; }
+};
+$('repo').onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); $('lookup').click(); } };
+$('get').onclick = async () => { try { await api('/api/download', { repo: shownRepo, file: $('files').value }); poll(); } catch (e) { dlnote(e.message, true); } };
+$('cancel').onclick = () => api('/api/download/cancel', {}).catch(e => dlnote(e.message, true));
+let prev = null;   // previous poll {t, done}, for the speed
+// On page load only a running download is shown.
+async function poll(first) {
+  let p;
+  try { p = await api('/api/download'); } catch { return; }
+  if (!p.file || first && !p.running) return;
+  $('dl').hidden = $('cancel').hidden = !p.running;
+  $('get').disabled = p.running;
+  $('bar').max = p.total || 1; $('bar').value = p.done;
+  if (p.running) {
+    const now = performance.now(), speed = prev && now > prev.t ? (p.done - prev.done) / ((now - prev.t) / 1000) : 0;
+    prev = { t: now, done: p.done };
+    const left = speed > 0 ? ', about ' + secs((p.total - p.done) / speed) + ' left' : '';
+    dlnote(`${p.file}: ${gb(p.done)} of ${gb(p.total)}` + (speed > 0 ? `, ${(speed / 2 ** 20).toFixed(1)} MB/s${left}` : ''));
+    setTimeout(poll, 1000);
+  } else {
+    prev = null;
+    if (p.error) dlnote(p.error, true);
+    else { dlnote('Download complete. Load it from Installed models.'); models(); }
+  }
+}
+
+// The compact sidebar uses measurements saved with this chat's replies, never the server's latest request.
+function updateReplyProgress(live, progress) {
+  const { completion_tokens: tokens, decode_ms: ms } = progress;
+  if (!Number.isSafeInteger(tokens) || tokens < live.tokens || !Number.isFinite(ms) || ms < live.decode_ms) return;
+  live.tokens = tokens; live.decode_ms = ms;
+}
+function replyDetails() {
+  const live = liveReply?.chat === cur ? liveReply : null;
+  const message = cur?.msgs.findLast(m => m.role === 'assistant');
+  const last = message?.stats;
+  const tokens = live ? live.tokens : last?.completion_tokens;
+  const ms = live ? live.decode_ms : last?.decode_ms;
+  const ttft = live ? live.ttft_ms : last?.ttft_ms;
+  const rate = tokens > 1 && ms > 0 ? (tokens - 1) * 1000 / ms : 0;
+  $('reply-title').textContent = live ? 'Current reply' : 'Last reply';
+  $('dec').textContent = rate ? rate.toFixed(1) : '–';
+  $('ttft').textContent = Number.isFinite(ttft) ? secs(ttft / 1000) : '–';
+  const elapsed = live ? performance.now() - live.started : last?.elapsed_ms;
+  $('elapsed').textContent = Number.isFinite(elapsed) ? secs(elapsed / 1000) : '–';
+  $('lastat').textContent = !live && Number.isFinite(last?.at) ? ago(last.at) : '';
+  $('lastinfo').innerHTML = dl([
+    !live && Number.isFinite(last?.prompt_tokens) && ['Prompt', `${num(last.prompt_tokens)} tokens`],
+    !live && Number.isFinite(last?.cached_tokens) && ['Reused', `${num(last.cached_tokens)} tokens`],
+    Number.isFinite(tokens) && ['Reply', `${num(tokens)} tokens`],
+    ['Finish', live ? 'Generating' : message?.error ? 'Error' :
+      ({ length: 'Length limit', abort: 'Stopped', tool_calls: 'Tool call', stop: 'Completed', error: 'Error' })[last?.finish ?? message?.finish] || '–'],
+  ]);
+}
+function chatDetails() {
+  replyDetails();
+  const message = cur?.msgs.findLast(m => m.role === 'assistant');
+  const live = liveReply?.chat === cur ? liveReply : null;
+  const state = live || message?.stats;
+  const ready = lastStats?.model && !lastStats.loading && !lastStats.unloaded;
+  const preview = !message && !live;
+  const model = preview && ready ? lastStats.model : state?.model;
+  const runtime = preview && ready ? { file: lastStats.model_file, backend: lastStats.backend } : state?.runtime;
+  $('model-scope').textContent = preview ? 'Loaded model' : 'Reply model';
+  $('reply-model').textContent = model || (preview ? 'No model loaded' : live ? 'Awaiting response…' : 'Unavailable');
+  $('reply-model').title = runtime?.file || model || '';
+  $('reply-runtime').textContent = [quantization(runtime?.file || model), typeof runtime?.backend === 'string' && runtime.backend.toUpperCase()].filter(Boolean).join(' · ');
+
+  const sampling = preview ? sampler() : state?.sampling;
+  $('reply-sampler').innerHTML = sampling ? dl([
+    ['Temperature', sampling.temperature], ['Top p', sampling.top_p ?? 'Server default'],
+    ['Top k', sampling.top_k ?? 'Server default'], ['Seed', sampling.seed ?? 'Server default'],
+    ['Reply limit', sampling.max_tokens], sampling.stop?.length && ['Stop', JSON.stringify(sampling.stop)],
+  ]) : dl([['Settings', 'Unavailable']]);
+
+  const capacity = state?.runtime?.ctx ?? state?.ctx;
+  const valid = n => Number.isFinite(n) && n >= 0;
+  const used = !live && valid(state?.prompt_tokens) && valid(state?.completion_tokens)
+    ? state.prompt_tokens + state.completion_tokens : null;
+  const hasUsage = used != null && capacity > 0;
+  const pct = hasUsage ? 100 * used / capacity : 0;
+  $('ctxpct').textContent = hasUsage ? pct.toFixed(pct < 10 ? 1 : 0) + '% used' : '';
+  const fill = el('i'); fill.style.width = Math.min(100, pct) + '%';
+  $('sample').replaceChildren(fill);
+  // A legacy chat can still show the currently loaded capacity, explicitly labeled.
+  const displayCapacity = capacity || (ready ? lastStats.ctx : 0);
+  $('sample').setAttribute('aria-label', hasUsage ? `${num(used)} of ${num(capacity)} tokens used` :
+    displayCapacity ? `Context capacity ${num(displayCapacity)} tokens; token usage unavailable` : 'Context usage unavailable');
+  const line = (label, count) => `<div><span>${label}</span>${num(count)}</div>`;
+  $('legend').innerHTML = (used != null ? line('Used', used) : line('Messages', cur?.msgs.length || 0))
+    + (displayCapacity ? line(capacity || preview ? 'Capacity' : 'Loaded capacity', displayCapacity) : '')
+    + (hasUsage ? line('Free', Math.max(0, capacity - used)) :
+      '<p class="none">' + (live ? 'Usage arrives at completion.' : used != null ? 'Capacity unavailable.' :
+        displayCapacity ? 'Token usage unavailable.' : ready || message?.stats ? 'Context usage unavailable.' : 'Load a model to see context capacity.') + '</p>');
+
+}
+const dashboard = SparkDashboard.mount($('dashboard'));
+const logs = SparkLogs.mount($('logs'), (path, signal) => api(path, undefined, signal));
+let dashboardVisible = false;
+let statsTimer = 0, statsGeneration = 0, lastStats = null;
+
+function showMonitorAccess(error) {
+  const denied = error?.status === 401 || error?.status === 403;
+  $('dash-access').hidden = !denied;
+  $('dash-key-link').hidden = !(error?.status === 401 || error?.type === 'permission_error');
+  const message = denied ? error.message : '';
+  if ($('dash-access-error').textContent !== message) $('dash-access-error').textContent = message;
+  for (const id of ['dash-model', 'dash-live-status', 'dash-overview', 'dash-expert-card', 'dash-refresh']) $(id).hidden = denied;
+  return denied;
+}
+
+async function stats() {
+  clearTimeout(statsTimer);
+  let s = null, error;
+  const generation = ++statsGeneration, controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 8000);
+  try { s = await api('/api/stats' + (dashboardVisible && !document.hidden ? '?experts=1' : ''), undefined, controller.signal); } catch (err) { error = err; }
+  finally { clearTimeout(deadline); }
+  if (generation !== statsGeneration) return;
+  clearTimeout(statsTimer);   // another call may have set one while this one waited
+  statsTimer = setTimeout(stats, document.hidden ? 10000 : dashboardVisible ? 1000 : s?.busy || s?.loading ? 700 : 2500);
+  const firstStats = !lastStats;
+  lastStats = s;
+  const denied = showMonitorAccess(error);
+  dashboard.update(s, dashboardVisible && !denied);
+  if (firstStats) $('files').sync();
+  // Stats arrive during replies; the full model list may wait behind an external client's generation.
+  if (s && !s.loading && !$('model').disabled) {
+    const file = s.model_file || s.model;
+    const loaded = known.find(m => m.id.split(/[\\/]/).pop().replace(/\.gguf$/i, '') === file);
+    if ((loaded || !s.model) && known.some(m => m.loaded !== (m === loaded))) {
+      for (const m of known) m.loaded = m === loaded;
+      showModels();   // update selection and Loaded buttons without firing onchange
+    }
+    if (!modelsPending && modelsState !== modelState(s)) models();
+  }
+  serverStatus = denied ? 'Access required' : SparkDashboard.activity(s);
+  renderStatus();
+  chatDetails();
+}
+document.addEventListener('visibilitychange', () => { if (!document.hidden) stats(); });
+
+// Self-check of the renderer and of export/import: open the page with #selftest in the address.
+function selftest() {
+  const swap = (list, f) => { const keep = chats; chats = list; try { return f(); } finally { chats = keep; } };
+  const tests = [
+    ['tool names', () => toolName('my files', 'read.file') === 'my_files__read_file'],
+    ['toolset skips what is off', () => {
+      const sv = [{ name: 'a', tools: [{ name: 'x', description: 'd', inputSchema: { type: 'object' } }, { name: 'y' }] }, { name: 'b', tools: [{ name: 'x' }] }];
+      const t = toolset(sv, new Set(['a/y', 'b']));
+      return t.defs.length === 1 && t.defs[0].function.name === 'a__x' && t.by.a__x.server === 'a' && t.by.a__x.tool === 'x' && t.defs[0].function.parameters.type === 'object';
+    }],
+    ['history carries calls and results', () => {
+      const w = wire([{ role: 'user', content: 'q' }, { role: 'assistant', content: '', think: '', calls: [{ id: 'call_0_0', name: 'a__x', args: '{"k":1}' }] },
+        { role: 'tool', id: 'call_0_0', name: 'a__x', content: 'r' }, { role: 'assistant', content: 'done' }]);
+      return w[1].tool_calls[0].function.arguments === '{"k":1}' && w[1].tool_calls[0].id === 'call_0_0' && w[2].role === 'tool' && w[2].tool_call_id === 'call_0_0' && w[2].content === 'r' && !w[3].tool_calls;
+    }],
+    // `error` on a tool message is the tool's answer, so it goes; on an assistant message the turn never happened.
+    ['tool errors go to the model, transport errors do not', () => {
+      const w = wire([{ role: 'user', content: 'q' }, { role: 'assistant', content: '', calls: [{ id: 'c1', name: 'a__x', args: '{}' }, { id: 'c2', name: 'a__y', args: '{}' }] },
+        { role: 'tool', id: 'c1', name: 'a__x', content: 'boom', error: true },
+        { role: 'tool', id: 'c2', name: 'a__y', content: 'The tool failed: Bad Gateway', error: true }, { role: 'assistant', content: 'gone', error: true }]);
+      return w.length === 4 && w[1].tool_calls.length === 2 && w[2].role === 'tool' && w[2].tool_call_id === 'c1' && w[3].tool_call_id === 'c2' && w[2].content === 'Error: boom' && w[3].content === 'The tool failed: Bad Gateway';
+    }],
+    ['tool messages export and import', () => {
+      const c = { id: 't1', title: 't', at: 1, msgs: [{ role: 'user', content: 'q' }, { role: 'assistant', content: '', calls: [{ id: 'c1', name: 'a__x', args: '{}' }] }, { role: 'tool', id: 'c1', name: 'a__x', content: 'r' }, { role: 'assistant', content: 'done' }] };
+      const bad = { ...c, msgs: [{ role: 'assistant', content: '', calls: 'x' }] }, md = chatMd(c);
+      return swap([], () => merge(pack([c])) === 1 && chats[0].msgs[2].role === 'tool' && chats[0].msgs[1].calls[0].id === 'c1') && md.includes('**tool a__x:**\n\n~~~\nr\n~~~') && !md.includes('**model:**\n\n\n')
+        && swap([], () => { try { merge(pack([bad])); return false; } catch { return true; } });
+    }],
+    ['table', () => { const h = md('| a | b |\n|---|---|\n| 1 | 2 |'); return h.includes('<th>a</th>') && h.includes('<td>2</td>'); }],
+    ['quote', () => md('> hi').includes('<blockquote><p>hi</p></blockquote>')],
+    ['nested list', () => md('- a\n  - b\n- c') === '<ul><li>a<ul><li>b</li></ul></li><li>c</li></ul>'],
+    ['list start', () => md('3. x').startsWith('<ol start="3">')],
+    ['rule', () => md('a\n\n---\n\nb').includes('<hr>')],
+    ['strike', () => md('~~x~~').includes('<del>x</del>')],
+    ['escape', () => !md('<img src=x onerror=1> and | <b> |\n|---|\n| <i> |').match(/<(img|b|i)\b/)],
+    ['escape in code', () => !md('```html\n<script>x</' + 'script>\n```').includes('<script>')],
+    ['highlight', () => { const h = md('```js\nconst a = "s"; // c\n```'); return h.includes('<span class="k">const</span>') && h.includes('<span class="s">&quot;s&quot;</span>') && h.includes('<span class="c">// c</span>'); }],
+    ['hash is a comment only where it is one', () => !hl('#include <x>', 'c').includes('class="c"') && hl('# x', 'python').includes('class="c"')],
+    ['plain block untouched', () => md('```\nif x\n```').includes('<code>if x</code>')],
+    ['export round trip', () => swap([], () => merge(pack([{ id: 'x', title: 't', at: 2, msgs: [{ role: 'user', content: 'q' }] }])) === 1 && chats[0].msgs[0].content === 'q')],
+    ['import keeps the newer chat', () => swap([{ id: 'x', title: 'new', at: 5, msgs: [] }], () => merge(pack([{ id: 'x', title: 'old', at: 1, msgs: [] }])) === 0 && chats[0].title === 'new')],
+    ['import rejects other files', () => { try { merge('{"chats":[{"id":1}]}'); return false; } catch { return true; } }],
+    ['import drops remote images', () => swap([], () => { merge(pack([{ id: 'y', title: 't', at: 1, msgs: [{ role: 'user', content: '', images: ['https://example.com/a.png', 'data:image/png;base64,AA=='] }] }])); return chats[0].msgs[0].images.length === 1; })],
+  ];
+  const bad = tests.filter(([, f]) => { try { return !f(); } catch { return true; } }).map(([n]) => 'selftest: FAIL ' + n);
+  const pre = el('pre'); pre.id = 'selftest'; pre.textContent = bad.length ? bad.join('\n') : 'selftest: ok';
+  document.body.append(pre);
+}
+if (location.hash === '#selftest') selftest();
+
+show();
+models();
+poll(true);
+
+// Application navigation changes visibility only; drafts, reply streams and setting controls stay mounted.
+function showSection(view, push = true, refresh = true) {
+  if (view === 'dashboard') view = 'monitor'; // Existing Dashboard links remain valid.
+  const views = { monitor: 'Monitor', chat: 'Chat', logs: 'Logs', settings: 'Settings' };
+  if (!Object.hasOwn(views, view)) return;
+  const hasContext = view === 'chat' || view === 'settings';
+  document.body.classList.toggle('details-pinned', view === 'chat');
+  dashboardVisible = view === 'monitor';
+  for (const name of Object.keys(views)) document.body.classList.toggle('view-' + name, view === name);
+  $('dashboard').hidden = !dashboardVisible;
+  $('settings').hidden = view !== 'settings';
+  $('logs').hidden = view !== 'logs';
+  logs.setVisible(view === 'logs');
+  $('side').hidden = $('menu').hidden = !hasContext;
+  $('chat-history').hidden = view !== 'chat';
+  $('settings-nav').hidden = view !== 'settings';
+  $('context-title').textContent = view === 'chat' ? 'Chats' : 'Settings';
+  if (view !== 'chat') $('chat-export').open = false;
+  for (const link of document.querySelectorAll('[data-view]')) {
+    if (link.dataset.view === view) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  }
+  for (const link of document.querySelectorAll('[data-settings-section]')) {
+    if (link.dataset.settingsSection === settingsSection) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
+  }
+  for (const name of SETTINGS_SECTIONS) $('settings-' + name).hidden = name !== settingsSection;
+  closeContext();
+  if ($('settings-system').open) $('settings-system').close();
+  const path = view === 'settings' ? '/settings/' + (settingsSection === 'connection' ? 'connections' : settingsSection) : '/' + view;
+  if (push && location.pathname !== path) history.pushState(null, '', path);
+  document.title = views[view] + ' · Spark';
+  if (dashboardVisible) dashboard.update(lastStats, true, false);
+  if (refresh) stats();
+}
+function sectionRoute(path) {
+  const [name, section] = path.replace(/\/$/, '').split('/').slice(1);
+  if (name === 'chat' || name === 'logs') return { view: name };
+  if (name === 'settings') return { view: 'settings', settings: section === 'connections' ? 'connection' : SETTINGS_SECTIONS.includes(section) ? section : settingsSection };
+  return { view: 'monitor' };
+}
+function restoreSection(refresh = true) {
+  const route = sectionRoute(location.pathname);
+  if (route.settings) settingsSection = route.settings;
+  showSection(route.view, false, refresh);
+}
+// Navigation events only come from explicit section links; chart interaction cannot redirect the app.
+document.addEventListener('click', e => {
+  const a = e.target.closest('a[data-view], a[data-settings-section], a[href="/dashboard"]');
+  if (!a || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey || e.button !== 0) return;
+  e.preventDefault();
+  if (a.dataset.settingsSection) openSettings(a.dataset.settingsSection);
+  else showSection(a.dataset.view || 'monitor');
+  // On small screens selecting a section exposes its context column immediately.
+  if (['chat', 'settings'].includes(a.dataset.view) && window.matchMedia('(max-width: 760px)').matches) openContext();
+});
+$('new').addEventListener('click', () => showSection('chat'));
+$('list').addEventListener('click', e => { if (e.target.closest('.item a')) showSection('chat'); });
+window.addEventListener('popstate', () => restoreSection());
+restoreSection(false);
+stats();
+mcpLoad();
+</script>
+</body>
+</html>

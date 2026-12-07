@@ -1,0 +1,70 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none" role="img" aria-labelledby="title desc">
+  <title id="title">Spark</title>
+  <desc id="desc">Three evenly spaced, centered layers of four isometric blocks, with shaded side faces and wider transparent gaps. The middle layer is green, with its central front block highlighted in amber to indicate the selected expert.</desc>
+  <g id="bottom-layer" transform="translate(64 53)">
+    <g transform="translate(0 0)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#576a75"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#3f4c54"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#7993a2"/>
+    </g>
+    <g transform="translate(28 14)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#576a75"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#3f4c54"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#7993a2"/>
+    </g>
+    <g transform="translate(-28 14)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#576a75"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#3f4c54"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#7993a2"/>
+    </g>
+    <g transform="translate(0 28)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#576a75"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#3f4c54"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#7993a2"/>
+    </g>
+  </g>
+  <g id="middle-layer" transform="translate(64 35)">
+    <g transform="translate(0 0)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#249a74"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#1a6f54"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#32d6a1"/>
+    </g>
+    <g transform="translate(28 14)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#249a74"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#1a6f54"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#32d6a1"/>
+    </g>
+    <g transform="translate(-28 14)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#249a74"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#1a6f54"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#32d6a1"/>
+    </g>
+    <g transform="translate(0 28)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#cc8a24"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#a96517"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#ffbf47"/>
+    </g>
+  </g>
+  <g id="top-layer" transform="translate(64 17)">
+    <g transform="translate(0 0)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#344650"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#25323a"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#48616f"/>
+    </g>
+    <g transform="translate(28 14)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#344650"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#25323a"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#48616f"/>
+    </g>
+    <g transform="translate(-28 14)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#344650"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#25323a"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#48616f"/>
+    </g>
+    <g transform="translate(0 28)">
+      <path d="M-22 11 0 22V30L-22 19Z" fill="#344650"/>
+      <path d="M0 22 22 11V19L0 30Z" fill="#25323a"/>
+      <path d="M0 0 22 11 0 22-22 11Z" fill="#48616f"/>
+    </g>
+  </g>
+</svg>

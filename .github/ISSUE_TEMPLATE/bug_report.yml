@@ -1,0 +1,38 @@
+name: Bug report
+description: Something does not work, or a model gives wrong output
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened, and what did you expect?
+    validations:
+      required: true
+  - type: input
+    id: model
+    attributes:
+      label: Exact GGUF filename and quantization
+      placeholder: Qwen4-35B-A3B-UD-Q5_K_M.gguf
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Spark version
+      description: Output of `spark --version`
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: OS, GPU and driver version
+      placeholder: Ubuntu 24.04, RTX 4070 Ti SUPER, driver 575
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and full error output
+      render: shell
+    validations:
+      required: true

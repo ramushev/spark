@@ -1,0 +1,67 @@
+[package]
+name = "spark"
+version = "1.0.0"
+edition = "2024"
+license-file = "LICENSE.md"
+description = "Spark: GGUF inference engine for MoE models that do not fit in VRAM (CUDA via NVRTC, Vulkan, HIP)"
+publish = false
+readme = "README.md"
+keywords = ["llm", "gguf", "inference", "cuda", "vulkan"]
+categories = ["science", "command-line-utilities"]
+# Keep CI files and the local CPU build settings out of packaged source archives.
+exclude = [".github/", ".cargo/", ".dockerignore"]
+
+[[bin]]
+name = "spark"
+path = "src/main.rs"
+
+# Developer utilities retain their existing `cargo run --example NAME` commands.
+[[example]]
+name = "ds_cpu_bench"
+path = "tools/benchmarks/ds_cpu_bench.rs"
+
+[[example]]
+name = "host_attn_bench"
+path = "tools/benchmarks/host_attn_bench.rs"
+
+[[example]]
+name = "pin_bench"
+path = "tools/benchmarks/pin_bench.rs"
+
+[[example]]
+name = "ds_run"
+path = "tools/diagnostics/ds_run.rs"
+
+[[example]]
+name = "gguf_dump"
+path = "tools/diagnostics/gguf_dump.rs"
+
+[[example]]
+name = "tok_ids"
+path = "tools/diagnostics/tok_ids.rs"
+
+[dependencies]
+anyhow = "1"
+memmap2 = "0.9"
+rayon = "1"
+half = "2"
+tokenizers = { version = "0.20", default-features = false, features = ["onig"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
+cudarc = { version = "0.19", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-13010"] }
+# Same version cudarc already pulls in; loads NVRTC by our own name list (src/cuda/nvrtc.rs).
+libloading = "0.9"
+ash = "0.38"
+ureq = { version = "3", default-features = false, features = ["rustls"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
+base64 = "0.22"
+
+[profile.release]
+opt-level = 3
+debug = 1
+codegen-units = 1
+lto = "thin"
+
+[profile.test]
+opt-level = 3

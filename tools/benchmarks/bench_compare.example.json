@@ -1,0 +1,17 @@
+{
+  "model": "models/model.gguf",
+  "expected_backend": "cuda",
+  "args": ["--gpu", "--backend", "cuda", "--device", "0", "--ctx", "8192", "--kv", "f16", "--chunk", "4096", "--threads", "8", "--vram-margin", "512", "--mtp", "0", "--spec-type", "none", "--fixed-experts"],
+  "arms": [
+    {"name": "baseline", "binary": "target/perf-bin/spark-baseline.exe"},
+    {"name": "candidate", "binary": "target/release/spark.exe"}
+  ],
+  "cases": [
+    {"name": "prose-512", "prompt": "tools/benchmarks/prompts/prose.txt", "pp": 512},
+    {"name": "prose-4096", "prompt": "tools/benchmarks/prompts/prose.txt", "pp": 4096},
+    {"name": "coding-512", "prompt": "tools/benchmarks/prompts/coding.txt", "pp": 512},
+    {"name": "coding-4096", "prompt": "tools/benchmarks/prompts/coding.txt", "pp": 4096},
+    {"name": "structured-512", "prompt": "tools/benchmarks/prompts/structured.txt", "pp": 512},
+    {"name": "structured-4096", "prompt": "tools/benchmarks/prompts/structured.txt", "pp": 4096}
+  ]
+}

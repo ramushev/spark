@@ -1,0 +1,55 @@
+# Spark v1 — Design
+
+Date: 2026-10-06
+Status: approved in brainstorming, pending written-spec review
+
+## Goal
+
+A pure-Rust inference engine for the Qwen hybrid model family (`qwen35`, `qwen35moe` in GGUF), in the spirit of
+a C++ reference engine (C++/CUDA, Qwen3.8-Flash-Next only), but generic over the family and
+built on cudarc + NVRTC like a Rust CUDA prototype. No C++ build step, no ggml dependency.
+
+v1 runs **Qwen3.6-35B-A3B-UD-Q2_K_XL** (Unsloth, MTP variant, 12.5 GB) on the target PC and must beat a tuned
+llama.cpp on the same file.
+
+## Target hardware (v1 reference machine)
+
+- NVIDIA RTX 3060 12 GB, PCIe 4.0 x16
+- AMD Ryzen 5 7600X (Zen 4, AVX-512), 6 cores / 12 threads
+- 32 GB RAM
+- Linux (CachyOS), CUDA 13.x
+
+## The model family
+
+Read from the local GGUFs:
+
+| Key | Qwen3.6-35B-A3B (`qwen35moe`) | Qwen3.8-27B (`qwen35`) |
+|---|---|---|
+| block_count | 40 (+1 `nextn` MTP layer) | 64 (+1 `nextn`) |
+| embedding_length | 2048 | 5120 |
+| full_attention_interval | 4 (3 Gated DeltaNet : 1 gated attention) | 4 |
+| attention heads / kv heads / head dim | 16 / 2 / 256 | 24 / 4 / 256 |
+| rope | MRoPE, sections [11, 11, 10, 0], dim 64, base 1e7 | same |
+| ssm (DeltaNet) | inner 4096, state 128, groups 16, dt rank 32, conv 4 | inner 6144, dt rank 48 |
+| FFN | 256 experts, top-8, expert ff 512, 1 shared expert ff 512 (gated by `ffn_gate_inp_shexp`) | dense ff 17408 |
+| vocab | 248,320 | 248,320 |
+
+Per-layer tensors (MoE): `attn_norm`, `post_attention_norm`; DeltaNet layers: `attn_qkv`, `attn_gate`, `ssm_a`,
+`ssm_alpha`, `ssm_beta`, `ssm_conv1d`, `ssm_dt.bias`, `ssm_norm`, `ssm_out`; attention layers: `attn_q` (query +
+gate, 2× width), `attn_k`, `attn_v`, `attn_q_norm`, `attn_k_norm`, `attn_output`; MoE: `ffn_gate_inp`,
+`ffn_{gate,up,down}_exps`, `ffn_{gate,up,down}_shexp`, `ffn_gate_inp_shexp`. MTP: `nextn.eh_proj`, `nextn.enorm`,
+`nextn.hnorm`, `nextn.shared_head_norm` plus a full attention+MoE block.
+
+The exact op semantics (gating, norms, DeltaNet update rule, MRoPE position layout) are taken from llama.cpp's
+`qwen35`/`qwen35moe` graph and verified numerically against it (see Testing), not re-derived.
+
+### v1 quant types
+
+Exactly the types present in the target file: **IQ2_XS, IQ3_XXS, IQ4_XS, Q2_K, Q3_K, Q4_K, Q5_K, Q6_K, Q8_0, BF16,
+F32**. Any other type in a file is a load-time error naming the tensor and type.
+
+## Scope
+
+In v1:
+
+- GGUF 

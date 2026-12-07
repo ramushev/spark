@@ -1,0 +1,63 @@
+# Using Spark
+
+[Overview](../README.md) · [Models](MODELS.md) · [Hardware](HARDWARE.md) · [Benchmarks](BENCHMARKS.md) · [Runtime options](reference/runtime-options.md)
+
+<a id="usage"></a>
+
+## Browser chat
+
+Run `spark serve --no-auth --open` to start the local server and open **Monitor** at <http://127.0.0.1:8080>. In **Settings → Models**, load a compatible GGUF from disk or download it from a Hugging Face repository. Select **Chat** and send a message. To use an existing file outside the models folder, enter its full path on the machine running Spark.
+
+Chat keeps conversations in the browser. You can edit a message, regenerate a reply, continue a reply that reached its token limit, or export a conversation. The sidebar shows the model, time to first token and generation speed for the selected reply. Monitor shows requests across the server. [Chat and settings](reference/runtime-options.md#chat-page) · [Reading the expert map](reference/runtime-options.md#monitor-and-expert-activity)
+
+## Terminal
+
+Replace `model.gguf` with your model path. For a split GGUF, use its first shard.
+
+```sh
+spark chat --model "model.gguf"
+spark generate --model "model.gguf" --prompt "The first sign of spring was" -n 32
+```
+
+`chat` formats messages for a conversation. `generate` continues a raw prompt. Run `spark interface` if you want help choosing a file, execution mode or device. On the main engine, add `--gpu` for GPU acceleration or `--fast-cpu` for quantized CPU inference. [Backend selection](HARDWARE.md#gpu-support)
+
+## Server API
+
+Start a server with a stable model ID for clients. If the browser server already occupies the default port, stop it first or use its loaded model ID from `GET /v1/models`.
+
+```sh
+spark serve --no-auth --model "model.gguf" --alias local
+```
+
+From a second terminal in a POSIX shell, send a chat request.
+
+```sh
+curl http://127.0.0.1:8080/v1/chat/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"local","messages":[{"role":"user","content":"Explain how tides work."}],"max_tokens":128}'
+```
+
+The full reference, including errors, authentication and unsupported endpoints, is [the API page](API.md).
+
+| Endpoint | Use |
+| --- | --- |
+| `GET /v1/models` | Discover model IDs. The loaded model is listed first. |
+| `POST /v1/chat/completions` | Send OpenAI-compatible chat messages. Set `stream` to `true` for server-sent events. |
+| `POST /v1/messages` | Send Anthropic Messages requests to a model using the main engine. |
+| `GET /health` | Check readiness. The server reports a successful status when a model is loaded. |
+
+Qwen4 supports the browser's **Think** menu and the chat API's `reasoning_effort` field. Reasoning controls, image input, tool calls and parallel requests depend on the model's implementation. [Qwen4 support](MODELS.md#qwen4) · [Request fields, streaming and limits](reference/runtime-options.md#server-api) · [Browser MCP tools](reference/runtime-options.md#tools-mcp)
+
+## Flags and presets
+
+Use `spark <command> --help` for the flags accepted by that command. To reuse a model path and load settings, save a preset and pass it with `--preset`. A flag on the command line overrides the corresponding value in the file. Load options such as context length apply when Spark loads the model. Reply options such as the output token limit apply to a request. [Preset syntax and engine flags](reference/runtime-options.md#flags)
+
+## Calibration
+
+On a supported GPU backend, `spark calibrate --model "model.gguf" --dry-run` previews the proposed search. Remove `--dry-run` to measure the settings on your device. Recalibrate after changing the model, backend or relevant load settings. Model calibration and prompt caching serve different purposes. Calibration chooses execution settings, while prompt caching reuses prior conversation state. [Calibration options](reference/runtime-options.md#calibration) · [Prompt caching](reference/runtime-options.md#prompt-caching)
+
+## Deployment
+
+The server listens on loopback by default. For a shared service, choose an explicit bind address, pass `--api-key`, and terminate TLS at a reverse proxy. You can supply the admin key as the flag's value or set `SPARK_API_KEY` in the server environment. For separate client credentials, add `--api-keys`. When deploying in a container, give the process access to the directory holding the GGUF files.
+
+[Keys and permissions](reference/runtime-options.md#keys) · [Reverse proxy and TLS](reference/runtime-options.md#reverse-proxy-and-tls) · [Service setup](reference/runtime-options.md#systemd) · [Docker](reference/runtime-options.md#docker) · [Health checks](reference/runtime-options.md#health-checks)

@@ -1,0 +1,28 @@
+{
+  "program": "winter-grid-readiness",
+  "reporting_period": "planning",
+  "projects": [
+    {
+      "id": "GRID-001",
+      "name": "Inspect distribution transformers",
+      "priority": "high",
+      "owner": "network_operations",
+      "status": "scheduled",
+      "dependencies": ["equipment_inventory", "maintenance_windows"],
+      "next_steps": ["confirm asset list", "schedule inspections", "review thermal measurements"],
+      "metrics": {"assets_total": 240, "assets_checked": 32, "issues_open": 7}
+    },
+    {
+      "id": "GRID-002",
+      "name": "Prepare voluntary demand response",
+      "priority": "medium",
+      "owner": "customer_programs",
+      "status": "design",
+      "dependencies": ["participant_consent", "meter_validation"],
+      "next_steps": ["publish participation rules", "validate meter data", "test notifications"],
+      "metrics": {"households_target": 12000, "households_enrolled": 430, "tests_completed": 2}
+    }
+  ]
+}
+
+Continue the report with twenty additional project objects using the same schema. Include realistic dependencies, distinct identifiers, numerical metrics, and three concrete next steps for each project. Preserve consistent types and return the complete JSON document.
