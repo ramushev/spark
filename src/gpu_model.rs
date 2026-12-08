@@ -1917,15 +1917,28 @@ impl<'a> GpuModel<'a> {
             let pf_vram = pf.as_ref().map_or(0, |p| p.bytes());
             let total = gpu.mem_info()?.1;
             let used = free0.saturating_sub(free1);
-            let why = format!(
-                "{} of {} MB were free when the load started; the KV cache took {} MB for {kv0} tokens, prefill \
-                scratch {} MB, the other weights and state {} MB",
-                free0 >> 20,
-                total >> 20,
-                kv_vram >> 20,
-                pf_vram >> 20,
-                used.saturating_sub(kv_vram + pf_vram) >> 20
-            );
+            // Past the VRAM, Windows' CUDA driver may place buffers in system memory (sysmem fallback): the free
+            // VRAM then stops falling and `used` stops counting, so name what alone overran it.
+            let why = if kv_vram + pf_vram > used {
+                format!(
+                    "the KV cache alone takes {} MB for {kv0} tokens and prefill scratch {} MB, more than the {} of \
+                    {} MB of VRAM that were free when the load started",
+                    kv_vram >> 20,
+                    pf_vram >> 20,
+                    free0 >> 20,
+                    total >> 20
+                )
+            } else {
+                format!(
+                    "{} of {} MB were free when the load started; the KV cache took {} MB for {kv0} tokens, \
+                    prefill scratch {} MB, the other weights and state {} MB",
+                    free0 >> 20,
+                    total >> 20,
+                    kv_vram >> 20,
+                    pf_vram >> 20,
+                    (used - kv_vram - pf_vram) >> 20
+                )
+            };
             Self::place_dense(
                 m,
                 &*gpu,
