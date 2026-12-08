@@ -71,7 +71,6 @@ label output { float: right; color: var(--accent); font-variant-numeric: tabular
 .mrow .sz { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
 .tags { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px; }
 .tags i { font-style: normal; padding: 0 5px; border: 1px solid var(--line); border-radius: 2px; color: var(--muted); }
-.tags i.rec { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .fit { font-size: 11px; text-align: right; color: var(--muted); }
 .fit.ok { color: var(--accent); } .fit.mid { color: var(--num); } .fit.no { color: var(--bad); }
 :focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
@@ -1470,40 +1469,36 @@ new ResizeObserver(() => {
 // Models: the server's models folder; picking one loads it (the request returns once loaded).
 // What a model file name says: parameter count, mixture of experts, quantization.
 function quantization(file) { return typeof file === 'string' ? file.match(/(?:^|[-_.])((?:I?Q\d|TQ\d)[A-Za-z0-9_]*|BF16|F16|F32)(?=$|[-.])/i)?.[1].toUpperCase() : undefined; }
-function tags(m, rec) {
+function tags(m) {
   const n = m.id.split('/').pop().replace(/\.gguf$/i, ''), t = [];
   const size = n.match(/(?:^|[-_.])(\d+(?:\.\d+)?)[bB](?=$|[-_.])/), quant = quantization(n);
-  if (rec) t.push('<i class="rec">Recommended</i>');
   if (size) t.push(`<i>${size[1]}B</i>`);
   if (/(?:^|[-_.])A\d+(?:\.\d+)?B(?=$|[-_.])/i.test(n)) t.push('<i title="Mixture of experts">MoE</i>');
   if (quant) t.push(`<i>${esc(quant)}</i>`);
   if (m.image != null) t.push(`<i>${m.image ? 'Text + image' : 'Text'}</i>`);
   return t.join('');
 }
+// Where the weights would sit: VRAM alone, spilling to RAM, or also streaming from SSD (no VRAM: RAM, RAM + SSD).
 // ponytail: an estimate from the file size against this computer's memory, not a measured run. Ask the server for a
 // real placement only if this proves misleading.
 function fit(bytes) {
   const s = lastStats, v = s?.vram?.[1] || 0, r = s?.system?.ram_total || 0;
   if (!v && !r) return ['', ''];
-  if (v && bytes * 1.1 <= v) return ['ok', 'Fits the GPU'];
-  if (bytes <= v + r * .8) return ['mid', v ? 'GPU + RAM' : 'Fits RAM'];
-  return ['no', 'Larger than memory: slow'];
+  const gpu = v ? 'VRAM + ' : '';
+  if (v && bytes * 1.1 <= v) return ['ok', 'VRAM'];
+  if (bytes <= v + r * .8) return ['mid', gpu + 'RAM'];
+  return ['no', gpu + 'RAM + SSD'];
 }
-function modelRow(m, rec) {
+function modelRow(m) {
   const [cls, text] = fit(m.bytes);
   return `<span class="mrow" title="${esc(m.id)}"><b>${esc(m.id.split('/').pop().replace(/\.gguf$/i, ''))}</b><span class="sz">${gb(m.bytes)}</span>`
-    + `<span class="tags">${tags(m, rec)}</span><span class="fit ${cls}" title="Estimate from the file size">${text}</span></span>`;
-}
-// The largest model that fits the graphics card, else the smallest that fits in memory (least spill to RAM).
-function best(list) {
-  const of = (want, sign) => list.filter(m => fit(m.bytes)[0] === want).sort((a, b) => sign * (a.bytes - b.bytes))[0];
-  return of('ok', -1) || of('mid', 1);
+    + `<span class="tags">${tags(m)}</span><span class="fit ${cls}" title="Where it runs, estimated from the file size">${text}</span></span>`;
 }
 let known = [], hfFiles = [];   // models on this computer; files of the Hugging Face repo that was looked up
 let modelsGeneration = 0, modelsPending = 0, modelsState = '';
 const modelState = s => JSON.stringify([s?.model, s?.model_file, s?.loading, s?.unloaded]);
-drop($('model'), o => { const m = known.find(m => m.id === o.value); return m ? modelRow(m, m === best(known)) : esc(o.textContent); });
-drop($('files'), o => { const f = hfFiles.find(f => f.file === o.value); return f ? modelRow({ id: f.file, bytes: f.bytes }, f === best(hfFiles)) : esc(o.textContent); });
+drop($('model'), o => { const m = known.find(m => m.id === o.value); return m ? modelRow(m) : esc(o.textContent); });
+drop($('files'), o => { const f = hfFiles.find(f => f.file === o.value); return f ? modelRow({ id: f.file, bytes: f.bytes }) : esc(o.textContent); });
 // Keep runtime edits in this page until an explicit Apply or Calibrate.
 const EO = { ectx: 'ctx', emtp: 'mtp', ekv: 'kv', ecache: 'cache_ram', emargin: 'vram_margin', echunk: 'chunk' };
 let engineSettings = null, loadingModel = false;
@@ -1576,7 +1571,7 @@ $('ecalb').onclick = () => {
 };
 
 function showModels() {
-  const loaded = known.find(m => m.loaded), top = best(known);
+  const loaded = known.find(m => m.loaded);
   const label = m => m.id.split(/[\\/]/).pop().replace(/\.gguf$/i, '');
   $('model').replaceChildren(...(loaded ? [] : [opt('', known.length ? 'Choose a model' : 'No models yet')]),
     ...known.map(m => opt(m.id, `${label(m)}  ${gb(m.bytes)}`)));
@@ -1586,7 +1581,7 @@ function showModels() {
   select.replaceChildren(...known.map(m => opt(m.id, label(m))));
   if (known.some(m => m.id === selected)) select.value = selected;
   $('local').replaceChildren(...known.map(m => {
-    const d = el('div', '', modelRow(m, m === top));
+    const d = el('div', '', modelRow(m));
     const b = el('button', m.loaded ? '' : 'primary', m.loaded ? ic('check') + 'Loaded' : 'Load'); b.type = 'button'; b.disabled = m.loaded;
     b.onclick = () => { load(m.id); };
     d.append(b);
