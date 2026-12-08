@@ -533,10 +533,15 @@ The two-card plan uses these knobs:
 
 When the FFN weights of a dense model do not fit in the VRAM that the rest of the model, the KV cache and the scratch
 buffers leave, `--gpu` splits every layer's FFN between the card and the CPU instead of stopping the load. Every
-layer keeps the same leading share of its FFN inner rows in VRAM. The CPU worker computes the rest from RAM while the
+layer keeps about the same leading share of its FFN inner rows in VRAM. The CPU worker computes the rest from RAM while the
 GPU computes its share, and the two are added into the layer's output. The load prints the split:
 
-    dense FFN split: A of B MB on the GPU (C of D inner rows a layer), E MB in RAM for the CPU, F MB of VRAM to stage it in prefill
+    dense FFN split: A of B MB on the GPU (C of D inner rows a layer), E MB in RAM for the CPU, F MB of VRAM to stage it in prefill, G MB of allocation overhead
+
+The load measures free VRAM before each layer and gives the layer the largest share at which it and the layers after
+it still fit, counting the VRAM the driver's allocations took past the weights themselves (G). The share therefore
+can end a little smaller in the last layers (`C1 to C2 of D inner rows`). When the FFN should fit whole but runs
+short partway through the load, the layers left are split (`N of M layers whole`).
 
 - Decode reads the RAM share once a token at the speed of system memory, beside the GPU's share. A small RAM share
   stays mostly hidden behind the GPU's work; a large one sets the pace.

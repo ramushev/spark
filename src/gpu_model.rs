@@ -2148,10 +2148,11 @@ impl<'a> GpuModel<'a> {
         })
     }
 
-    /// Uploads the dense FFNs `load_part` left `Ffn::Pending`: whole when they fit in `free` less `floor` (or in
-    /// `SPARK_DENSE_GPU_MB`), else split with the CPU (`dense_split`) at the largest cut whose GPU parts and prefill
-    /// staging buffer fit. `layers[i]` is layer `first + i`; `staging`: the model prefills in chunks; `why`: what
-    /// took the VRAM before, for the errors.
+    /// Uploads the dense FFNs `load_part` left `Ffn::Pending`, a layer at a time: whole while they fit in `free` less
+    /// `floor` (or in `SPARK_DENSE_GPU_MB`), else split with the CPU (`dense_split`). Each layer takes the largest cut
+    /// at which it and the layers after it fit in the VRAM measured free before it, with the allocator's rounding seen
+    /// on the layers before it: the plan from tensor sizes alone came out 230-330 MB short on Windows. `layers[i]` is
+    /// layer `first + i`; `staging`: the model prefills in chunks; `why`: what took the VRAM before, for the errors.
     fn place_dense(
         m: &Model,
         gpu: &dyn Backend,
@@ -2163,9 +2164,11 @@ impl<'a> GpuModel<'a> {
         why: &str,
     ) -> anyhow::Result<Option<DenseSplit>> {
         use crate::dense_split as ds;
-        // Allocation granularity and the driver's own use while the FFN goes up.
+        // Once a layer is split: the staging and route buffers' own rounding and the driver's use.
         const SLACK: usize = 64 << 20;
         let c = &m.cfg;
+        let (n_ff, ne) = (c.n_ff, c.n_embd);
+        let mb = |b: usize| b >> 20;
         let pending: Vec<usize> = (0..layers.len())
             .filter(|&i| matches!(layers[i].ffn, Ffn::Pending))
             .collect();
@@ -2179,125 +2182,181 @@ impl<'a> GpuModel<'a> {
         // F16 goes up widened to F32 (`upload_type`).
         let up_bytes =
             |t: &crate::weights::Tensor| t.data.len() * if t.ty == GgmlType::F16 { 2 } else { 1 };
-        let mut need = 0;
+        let mut whole = Vec::with_capacity(pending.len());
+        // Why the FFN cannot be split, if it cannot: the error when it would have to be.
+        let mut no_split = (n_ff % ds::ALIGN != 0 || n_ff < 2 * ds::ALIGN).then(|| {
+            format!(
+                "its {n_ff} inner rows are not a multiple of {} (at least two)",
+                ds::ALIGN
+            )
+        });
         for &i in &pending {
-            need += mats(first + i)?.iter().map(up_bytes).sum::<usize>();
+            let il = first + i;
+            let [g, u, d] = mats(il)?;
+            whole.push([&g, &u, &d].map(up_bytes).iter().sum::<usize>());
+            if let Some(t) = [&g, &u, &d].into_iter().find(|t| !ds::sliceable(t.ty)) {
+                no_split.get_or_insert(format!(
+                    "blk.{il}'s {} weights cannot be split with the CPU",
+                    t.ty.name()
+                ));
+            } else if (g.rows, g.cols, u.rows, u.cols, d.rows, d.cols)
+                != (n_ff, ne, n_ff, ne, ne, n_ff)
+            {
+                no_split.get_or_insert(format!(
+                    "blk.{il}'s FFN (gate {}x{}, up {}x{}, down {}x{}) does not match n_ff {n_ff}, n_embd {ne}",
+                    g.rows, g.cols, u.rows, u.cols, d.rows, d.cols
+                ));
+            }
         }
-        // Whole when the FFN leaves the margin free, as before the split existed; a split keeps some slack besides.
-        let (whole, budget) = match ds::gpu_budget() {
-            Some(b) => (b, b),
-            None => (
-                free.saturating_sub(floor),
-                free.saturating_sub(floor + SLACK),
-            ),
+        let need: usize = whole.iter().sum();
+        let lb = if no_split.is_none() {
+            pending
+                .iter()
+                .map(|&i| {
+                    let [g, u, d] = mats(first + i)?;
+                    Ok(ds::LayerBytes {
+                        gate_row: g.row_bytes(),
+                        up_row: u.row_bytes(),
+                        down_unit: ne * d.ty.row_bytes(ds::ALIGN as u64),
+                    })
+                })
+                .collect::<anyhow::Result<Vec<_>>>()?
+        } else {
+            Vec::new()
         };
-        if need <= whole {
-            for &i in &pending {
-                let [g, u, d] = mats(first + i)?;
+        let budget = ds::gpu_budget();
+        let room0 = budget.unwrap_or_else(|| free.saturating_sub(floor));
+        let hint = "use --kv q4 (a quarter of f16's KV cache) or q8 (half), lower --ctx or --chunk, or close \
+                    programs using VRAM";
+        let t0 = std::time::Instant::now();
+        // Bytes of FFN data uploaded, VRAM they took as measured, the staging buffer's size and RAM for the CPU.
+        let (mut data, mut real, mut stage, mut ram) = (0usize, 0usize, 0usize, 0usize);
+        let mut any_split = false;
+        let mut cuts = Vec::with_capacity(pending.len());
+        let mut cpu: Vec<Option<ds::DenseCpu>> = (0..c.n_layer).map(|_| None).collect();
+        for (k, &i) in pending.iter().enumerate() {
+            let il = first + i;
+            let before = gpu.mem_info()?.0;
+            // What is left for this layer and the ones after it. Never more than the data uploaded so far leaves:
+            // not every backend's free VRAM follows its allocations.
+            let room = match budget {
+                Some(b) => b.saturating_sub(real.max(data)),
+                None => before.min(free.saturating_sub(data)).saturating_sub(floor),
+            };
+            // The allocator's rounding a layer, measured on the layers before.
+            let extra = if k > 0 {
+                real.saturating_sub(data) / k
+            } else {
+                0
+            };
+            let reserve = if any_split { stage + SLACK } else { 0 };
+            let cut = if whole[k..].iter().map(|w| w + extra).sum::<usize>() + reserve <= room {
+                n_ff
+            } else if let Some(r) = &no_split {
+                bail!(
+                    "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left ({why}), and {r}: {hint}, or \
+                    pick a smaller quantization",
+                    mb(need),
+                    mb(room0)
+                )
+            } else {
+                ds::fit(&lb[k..], n_ff, room.saturating_sub(SLACK), extra, staging, stage)
+                    .with_context(|| {
+                        format!(
+                            "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left, not even split with \
+                            the CPU ({why}): {hint}",
+                            mb(need),
+                            mb(room0)
+                        )
+                    })?
+                    .cut
+            };
+            let [g, u, d] = mats(il)?;
+            if cut == n_ff {
                 layers[i].ffn = Ffn::Dense {
                     gate: gpu.upload(&g)?,
                     up: gpu.upload(&u)?,
                     down: gpu.upload(&d)?,
                 };
+                data += whole[k];
+            } else {
+                let l = &lb[k];
+                let left = ds::cols(&d, 0, cut);
+                let down = crate::weights::Tensor {
+                    ty: d.ty,
+                    cols: cut,
+                    rows: ne,
+                    data: &left,
+                    scale: d.scale,
+                };
+                layers[i].ffn = Ffn::Split {
+                    gate: gpu.upload(&ds::rows(&g, 0, cut))?,
+                    up: gpu.upload(&ds::rows(&u, 0, cut))?,
+                    down: gpu.upload(&down)?,
+                };
+                drop(left);
+                cpu[il] = Some(ds::DenseCpu {
+                    cut,
+                    n_ff,
+                    n_embd: ne,
+                    down: ds::cols(&d, cut, n_ff).into_boxed_slice(),
+                    down_ty: d.ty,
+                    down_scale: d.scale,
+                });
+                data += l.span(cut);
+                ram += l.span(n_ff - cut);
+                if staging {
+                    stage = stage.max(l.largest_slice(n_ff - cut));
+                }
+                any_split = true;
             }
+            cuts.push(cut);
+            // After the layer's zero fills and copies ran: a driver may commit the memory only then.
+            gpu.sync()?;
+            real += before.saturating_sub(gpu.mem_info()?.0);
+        }
+        if !any_split {
             return Ok(None);
-        }
-        let mb = |b: usize| b >> 20;
-        let (n_ff, ne) = (c.n_ff, c.n_embd);
-        let mut lb = Vec::with_capacity(pending.len());
-        for &i in &pending {
-            let il = first + i;
-            let [g, u, d] = mats(il)?;
-            for t in [&g, &u, &d] {
-                ensure!(
-                    ds::sliceable(t.ty),
-                    "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left ({why}), and blk.{il}'s {} \
-                    weights cannot be split with the CPU: use --kv q4 (a quarter of f16's KV cache) or q8 (half), \
-                    lower --ctx, or pick a smaller quantization",
-                    mb(need),
-                    mb(budget),
-                    t.ty.name()
-                );
-            }
-            ensure!(
-                (g.rows, g.cols, u.rows, u.cols, d.rows, d.cols) == (n_ff, ne, n_ff, ne, ne, n_ff),
-                "blk.{il}: dense FFN shapes gate {}x{}, up {}x{}, down {}x{} do not match n_ff {n_ff}, n_embd {ne}",
-                g.rows,
-                g.cols,
-                u.rows,
-                u.cols,
-                d.rows,
-                d.cols
-            );
-            lb.push(ds::LayerBytes {
-                gate_row: g.row_bytes(),
-                up_row: u.row_bytes(),
-                down_unit: ne * d.ty.row_bytes(ds::ALIGN as u64),
-            });
-        }
-        let plan = ds::plan(&lb, n_ff, budget, staging).with_context(|| {
-            format!(
-                "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left, not even split with the CPU \
-                ({why}): use --kv q4 (a quarter of f16's KV cache) or q8 (half), lower --ctx or --chunk, or close \
-                programs using VRAM",
-                mb(need),
-                mb(budget)
-            )
-        })?;
-        let cut = plan.cut;
-        let t0 = std::time::Instant::now();
-        let mut cpu: Vec<Option<ds::DenseCpu>> = (0..c.n_layer).map(|_| None).collect();
-        let mut ram = 0;
-        for (&i, l) in pending.iter().zip(&lb) {
-            let il = first + i;
-            let [g, u, d] = mats(il)?;
-            let left = ds::cols(&d, 0, cut);
-            let down = crate::weights::Tensor {
-                ty: d.ty,
-                cols: cut,
-                rows: ne,
-                data: &left,
-                scale: d.scale,
-            };
-            layers[i].ffn = Ffn::Split {
-                gate: gpu.upload(&ds::rows(&g, 0, cut))?,
-                up: gpu.upload(&ds::rows(&u, 0, cut))?,
-                down: gpu.upload(&down)?,
-            };
-            drop(left);
-            let part = ds::DenseCpu {
-                cut,
-                n_ff,
-                n_embd: ne,
-                down: ds::cols(&d, cut, n_ff).into_boxed_slice(),
-                down_ty: d.ty,
-                down_scale: d.scale,
-            };
-            ram += l.span(n_ff - cut);
-            cpu[il] = Some(part);
         }
         let logits = gpu.zeros::<f32>(TMAX)?;
         let table = gpu.zeros::<i32>(1)?;
         gpu.put(&[-1i32], &table, 0)?;
-        let stage = if staging {
-            Some(gpu.alloc(plan.stage)?)
+        let stage_buf = if staging {
+            Some(gpu.alloc(stage)?)
         } else {
             None
         };
+        let split: Vec<usize> = cuts.iter().copied().filter(|&c| c < n_ff).collect();
+        let (lo, hi) = (split.iter().min().unwrap(), split.iter().max().unwrap());
+        let rows = if lo == hi {
+            format!("{lo}")
+        } else {
+            format!("{lo} to {hi}")
+        };
+        let kept = if split.len() < cuts.len() {
+            format!(
+                ", {} of {} layers whole",
+                cuts.len() - split.len(),
+                cuts.len()
+            )
+        } else {
+            String::new()
+        };
         crate::say!(
-            "dense FFN split: {} of {} MB on the GPU ({cut} of {n_ff} inner rows a layer), {} MB in RAM for the CPU, \
-            {} MB of VRAM to stage it in prefill ({:.1} s)",
-            mb(plan.gpu),
+            "dense FFN split: {} of {} MB on the GPU ({rows} of {n_ff} inner rows a layer{kept}), {} MB in RAM for \
+            the CPU, {} MB of VRAM to stage it in prefill, {} MB of allocation overhead ({:.1} s)",
+            mb(data),
             mb(need),
             mb(ram),
-            mb(plan.stage),
+            mb(stage),
+            mb(real.saturating_sub(data)),
             t0.elapsed().as_secs_f64()
         );
         Ok(Some(DenseSplit {
             cpu: std::sync::Arc::new(cpu),
             logits,
             table,
-            stage,
+            stage: stage_buf,
         }))
     }
 

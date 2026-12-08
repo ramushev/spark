@@ -1,6 +1,6 @@
 //! A dense model's FFN split between VRAM and RAM. When the dense FFN weights do not fit in the VRAM the rest of the
-//! model leaves, every layer keeps the same leading inner rows on the GPU: rows `..cut` of `ffn_gate` and `ffn_up` and
-//! columns `..cut` of `ffn_down`. The CPU worker computes the rest at the same time. A SwiGLU FFN is a sum over its
+//! model leaves, every layer keeps its leading inner rows on the GPU, about the same number in each: rows `..cut` of
+//! `ffn_gate` and `ffn_up` and columns `..cut` of `ffn_down`. The CPU worker computes the rest at the same time. A SwiGLU FFN is a sum over its
 //! inner dimension, so down · (silu(gate x) ⊙ up x) is the GPU part over `..cut` plus the CPU part over `cut..`.
 //!
 //! Decode reuses the MoE mailbox: the CPU part is one routed expert that always misses and the GPU part is the shared
@@ -121,28 +121,41 @@ pub struct Plan {
     pub stage: usize,
 }
 
-/// The largest cut (a multiple of `ALIGN`, below `n_ff`, the same in every layer) whose GPU parts and, with
-/// `staging`, the prefill staging buffer fit in `budget` bytes. None when not even `ALIGN` rows a layer fit.
-/// One cut for all layers keeps the CPU's share of every layer equal, so each layer's CPU part runs beside a GPU part
-/// of the same proportion.
-pub fn plan(layers: &[LayerBytes], n_ff: usize, budget: usize, staging: bool) -> Option<Plan> {
+/// The largest cut (a multiple of `ALIGN`, below `n_ff`) at which `layers` fit in `room` bytes: their GPU parts with
+/// `extra` bytes a layer besides (the allocator's rounding, measured during the upload) and, with `staging`, the
+/// staging buffer, at least `stage` bytes (what the layers placed before need). None when not even `ALIGN` rows a layer
+/// fit. The load asks again before each layer with the layers left, so the cuts stay about equal: each layer's CPU part
+/// runs beside a GPU part of about the same proportion.
+pub fn fit(
+    layers: &[LayerBytes],
+    n_ff: usize,
+    room: usize,
+    extra: usize,
+    staging: bool,
+    stage: usize,
+) -> Option<Plan> {
     if n_ff < 2 * ALIGN || n_ff % ALIGN != 0 {
         return None;
     }
     let mut cut = n_ff - ALIGN;
     while cut >= ALIGN {
-        let gpu: usize = layers.iter().map(|l| l.span(cut)).sum();
-        let stage = if staging {
+        let gpu: usize = layers.iter().map(|l| l.span(cut) + extra).sum();
+        let st = if staging {
             layers
                 .iter()
                 .map(|l| l.largest_slice(n_ff - cut))
                 .max()
                 .unwrap_or(0)
+                .max(stage)
         } else {
             0
         };
-        if gpu + stage <= budget {
-            return Some(Plan { cut, gpu, stage });
+        if gpu + st <= room {
+            return Some(Plan {
+                cut,
+                gpu,
+                stage: st,
+            });
         }
         cut -= ALIGN;
     }
@@ -181,11 +194,11 @@ mod tests {
         let n_ff = 4096;
         let all: usize = ls.iter().map(|l| l.span(n_ff)).sum();
         // Everything but one block row fits, without staging.
-        let p = plan(&ls, n_ff, all, false).unwrap();
+        let p = fit(&ls, n_ff, all, 0, false, 0).unwrap();
         assert_eq!(p.cut, n_ff - ALIGN);
         assert_eq!(p.stage, 0);
         // Half the bytes: the cut is the largest multiple of 256 whose four GPU parts fit.
-        let p = plan(&ls, n_ff, all / 2, false).unwrap();
+        let p = fit(&ls, n_ff, all / 2, 0, false, 0).unwrap();
         assert_eq!(p.cut % ALIGN, 0);
         assert!(p.gpu <= all / 2);
         assert!(ls.iter().map(|l| l.span(p.cut + ALIGN)).sum::<usize>() > all / 2);
@@ -197,23 +210,47 @@ mod tests {
         let ls = vec![layer(); 4];
         let n_ff = 4096;
         let all: usize = ls.iter().map(|l| l.span(n_ff)).sum();
-        let without = plan(&ls, n_ff, all / 2, false).unwrap();
-        let with = plan(&ls, n_ff, all / 2, true).unwrap();
+        let without = fit(&ls, n_ff, all / 2, 0, false, 0).unwrap();
+        let with = fit(&ls, n_ff, all / 2, 0, true, 0).unwrap();
         assert!(with.cut < without.cut);
         assert_eq!(with.stage, layer().largest_slice(n_ff - with.cut));
         assert!(with.gpu + with.stage <= all / 2);
     }
 
     #[test]
-    fn too_little_vram_gives_no_plan() {
-        assert_eq!(plan(&[layer()], 4096, 1 << 20, true), None);
+    fn measured_overhead_and_placed_staging_lower_the_cut() {
+        let ls = vec![layer(); 4];
+        let n_ff = 4096;
+        let all: usize = ls.iter().map(|l| l.span(n_ff)).sum();
+        let base = fit(&ls, n_ff, all / 2, 0, true, 0).unwrap();
+        // 8 MB a layer of allocator rounding: four layers need 32 MB more, so the cut drops by at least one step.
+        let over = fit(&ls, n_ff, all / 2, 8 << 20, true, 0).unwrap();
+        assert!(over.cut < base.cut);
+        assert!(over.gpu + over.stage <= all / 2);
         assert_eq!(
-            plan(&[layer()], 256, usize::MAX, false),
+            over.gpu,
+            ls.iter()
+                .map(|l| l.span(over.cut) + (8 << 20))
+                .sum::<usize>()
+        );
+        // A layer placed before needed a larger staging buffer: it stays, and comes out of the room.
+        let big = layer().largest_slice(n_ff - ALIGN) * 4;
+        let held = fit(&ls, n_ff, all / 2, 0, true, big).unwrap();
+        assert_eq!(held.stage, big);
+        assert!(held.cut <= base.cut);
+        assert!(held.gpu + held.stage <= all / 2);
+    }
+
+    #[test]
+    fn too_little_vram_gives_no_plan() {
+        assert_eq!(fit(&[layer()], 4096, 1 << 20, 0, true, 0), None);
+        assert_eq!(
+            fit(&[layer()], 256, usize::MAX, 0, false, 0),
             None,
             "one block row"
         );
         assert_eq!(
-            plan(&[layer()], 1000, usize::MAX, false),
+            fit(&[layer()], 1000, usize::MAX, 0, false, 0),
             None,
             "not a multiple of 256"
         );
