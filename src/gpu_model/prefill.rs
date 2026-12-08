@@ -3,8 +3,9 @@
 //! copied into a small staging area, a group of them at a time, each group's copy beside the previous group's GEMMs.
 
 use super::{Ffn, GpuModel, HcAt, Mixer};
-use crate::backend::{BATCHED, Backend, Buf, GEMM_BM, SAME_X};
+use crate::backend::{BATCHED, Backend, Buf, GEMM_BM, GpuTensor, SAME_X};
 use crate::cpu_worker::TMAX;
+use crate::dense_split;
 use crate::expert_cache::MATS;
 use crate::model::Model;
 use crate::weights::Prefetch;
@@ -1404,6 +1405,30 @@ impl GpuModel<'_> {
                         g.gemm_dense(down, t, at(l.ge), c.n_ff, x, ne, 2 | bf)?;
                     }
                 }
+                Ffn::Split { gate, up, down } => {
+                    // The GPU part, then the CPU part (`dense_split`) copied into the staging buffer one matrix at a
+                    // time. Inner rows cut.. go to "ge" after the GPU's; both down products add into x.
+                    let sp = self.split.as_ref().unwrap();
+                    let part = sp.cpu[il].as_ref().unwrap();
+                    let stage = sp.stage.as_ref().unwrap();
+                    let (cut, nf) = (part.cut, part.n_ff);
+                    let (ge, ge_cpu) = (at(l.ge), at(l.ge + cut));
+                    let mat = |name: &str| self.m.w.layer(il, name);
+                    let staged = |w: &crate::weights::Tensor| -> anyhow::Result<GpuTensor> {
+                        g.htod(w.data, stage, 0)?;
+                        Ok(GpuTensor::view(w.ty, w.rows, w.cols, stage, w.scale))
+                    };
+                    g.gemm_dense(gate, t, hm, ne, ge, nf, bf)?;
+                    g.gemm_dense(up, t, hm, ne, ge, nf, 1 | SAME_X | bf)?;
+                    let gc = staged(&dense_split::rows(&mat("ffn_gate.weight")?, cut, nf))?;
+                    g.gemm_dense(&gc, t, hm, ne, ge_cpu, nf, SAME_X | bf)?;
+                    let uc = staged(&dense_split::rows(&mat("ffn_up.weight")?, cut, nf))?;
+                    g.gemm_dense(&uc, t, hm, ne, ge_cpu, nf, 1 | SAME_X | bf)?;
+                    g.gemm_dense(down, t, ge, nf, x, ne, 2 | bf)?;
+                    let dc = staged(&part.down())?;
+                    g.gemm_dense(&dc, t, ge_cpu, nf, x, ne, 2 | bf)?;
+                }
+                Ffn::Pending => unreachable!("a dense FFN left pending after the load"),
                 Ffn::Moe { router, shared } => {
                     let k = c.n_expert_used;
                     let ids_d = pf.ints.addr();

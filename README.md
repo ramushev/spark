@@ -94,6 +94,10 @@ disk. When the working set exceeds RAM, disk reads can slow down long prompts in
 models on the main engine, the **Expert activity** panel in **Monitor** shows which experts are in VRAM and which were
 recently selected.
 
+A dense model whose weights do not fit in VRAM runs the same way: each layer keeps part of its FFN on the GPU, and the
+CPU computes the rest from RAM at the same time. Speed then depends mostly on how much of the model is in RAM.
+[Dense models larger than VRAM](docs/reference/runtime-options.md#dense-split)
+
 Use `spark bench` to measure prompt processing and generation speed separately on your machine.
 `spark calibrate` tests settings for the selected model and device. [Benchmark results and methodology](docs/BENCHMARKS.md)
 

@@ -61,6 +61,11 @@ impl GpuTensor {
             _buf: buf,
         }
     }
+    /// `rows` x `cols` of `ty` stored in `buf` from its start, without owning a buffer of its own: a matrix staged into
+    /// a shared buffer (the CPU part of a split dense FFN in prefill, `dense_split`).
+    pub fn view(ty: GgmlType, rows: usize, cols: usize, buf: &Buf, scale: f32) -> GpuTensor {
+        GpuTensor::new(ty, rows, cols, buf.clone()).with_scale(scale)
+    }
     pub fn with_scale(mut self, scale: f32) -> GpuTensor {
         self.scale = scale;
         self

@@ -24,6 +24,7 @@ pub mod cpu_moe;
 pub mod cpu_worker;
 pub mod cuda;
 pub mod deepseek;
+pub mod dense_split;
 pub mod expert_cache;
 pub mod expert_map;
 pub mod gemma4;

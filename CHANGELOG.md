@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Dense models larger than VRAM load with `--gpu`: each layer's FFN is split between VRAM and RAM, and the CPU
+  computes its share while the GPU computes the rest. `SPARK_DENSE_SPLIT=0` turns it off.
+  [Dense models larger than VRAM](docs/reference/runtime-options.md#dense-split)
 - New chat composer. Enter during a reply queues the message instead of stopping the reply; Esc or the stop button
   stops it. Each chat keeps its own unsent draft, and the **Think** control is now the **Reasoning** menu.
 

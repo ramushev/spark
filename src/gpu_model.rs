@@ -181,6 +181,27 @@ enum Ffn {
         router: GpuTensor,
         shared: Option<Shared>,
     },
+    /// A dense FFN split between VRAM and RAM (`dense_split`): rows `..cut` of gate and up and columns `..cut` of down
+    /// on the GPU (`cut` = `down.cols`), the rest computed by the CPU worker beside them.
+    Split {
+        gate: GpuTensor,
+        up: GpuTensor,
+        down: GpuTensor,
+    },
+    /// A dense FFN whose upload waits until the rest of the load has taken its VRAM (`load_part`). No layer keeps it
+    /// past the load.
+    Pending,
+}
+
+/// The split dense FFN of a model whose dense FFN weights do not fit in VRAM (`dense_split`).
+struct DenseSplit {
+    /// The CPU part of layer `il` at `cpu[il]`, shared with the worker.
+    cpu: std::sync::Arc<Vec<Option<crate::dense_split::DenseCpu>>>,
+    /// The router logits of the one routed expert (zeros, `TMAX` tokens) and its cache table (-1: never in VRAM).
+    logits: Buf,
+    table: Buf,
+    /// VRAM the prefill copies each CPU slice into (None without batched prefill).
+    stage: Option<Buf>,
 }
 
 /// qwen4exp hyper-connection read weights (`{p}norm/down/up/inject.weight`, see `Model::hc_read`).
@@ -704,6 +725,8 @@ pub struct GpuModel<'a> {
     m: &'a Model<'a>,
     /// `SPARK_KV_HOST` prefill: VRAM copies of one host layer's K and V cache (see `load_part`).
     kv_stage: Option<(Buf, Buf)>,
+    /// A dense FFN too large for VRAM, split with the CPU (`dense_split`).
+    split: Option<DenseSplit>,
     pub gpu: Box<dyn Backend>,
     layers: Vec<Layer>,
     output_norm: Option<GpuTensor>,
@@ -1196,6 +1219,17 @@ impl<'a> GpuModel<'a> {
         } else {
             0
         };
+        // A dense model's FFN goes up last (`Ffn::Pending`, `place_dense`), so that what the rest of the load leaves of
+        // VRAM decides between a whole upload and a split with the CPU (`dense_split`). One device and one slot.
+        let defer = crate::dense_split::enabled()
+            && !c.is_moe()
+            && ns == 1
+            && range == (0..c.n_layer)
+            && m.loras.is_empty()
+            && c.hadamard.is_none()
+            && c.hc_n == 0
+            && c.mhc_streams == 0
+            && (0..c.n_layer).all(|il| c.phys_layer.get(il).copied().unwrap_or(il) == il);
         let load_layer = |il: usize, kind: LayerKind| -> anyhow::Result<Layer> {
             let mixer = if kind == LayerKind::Delta {
                 Mixer::Delta {
@@ -1281,6 +1315,8 @@ impl<'a> GpuModel<'a> {
                     router: lt(il, "ffn_gate_inp.weight")?,
                     shared,
                 }
+            } else if defer && il < c.n_layer {
+                Ffn::Pending
             } else {
                 Ffn::Dense {
                     gate: lt(il, "ffn_gate.weight")?,
@@ -1335,7 +1371,7 @@ impl<'a> GpuModel<'a> {
                 ffn,
             })
         };
-        let layers = range
+        let mut layers = range
             .clone()
             .map(|il| load_layer(il, c.layers[il]))
             .collect::<anyhow::Result<Vec<_>>>()?;
@@ -1784,9 +1820,10 @@ impl<'a> GpuModel<'a> {
         // `step_batch` covers plain dense attention models in one part; the rest decode `STEP_ROWS` rows a forward.
         // A model with DeltaNet layers or experts takes the layers of the prefill (`prefill_chunk` in rows mode), also
         // over the parts of a --device split.
-        let dense = layers
-            .iter()
-            .all(|l| matches!(l.mixer, Mixer::Attn { .. }) && matches!(l.ffn, Ffn::Dense { .. }));
+        let dense = layers.iter().all(|l| {
+            matches!(l.mixer, Mixer::Attn { .. })
+                && matches!(l.ffn, Ffn::Dense { .. } | Ffn::Pending)
+        });
         let one = range.start == 0 && last;
         let plain = (one || !dense)
             && (!last || output_norm.is_some() && output.is_some())
@@ -1863,6 +1900,21 @@ impl<'a> GpuModel<'a> {
         // Past the budget the driver spills buffers to system memory: RADV then runs a long prefill slowly enough to
         // hit amdgpu's job timeout and lose the device. A margin above 512 MB only leaves fewer expert slots.
         let floor = vram_margin.min(512 << 20);
+        let pending = layers.iter().any(|l| matches!(l.ffn, Ffn::Pending));
+        let split = if pending {
+            Self::place_dense(
+                m,
+                &*gpu,
+                &mut layers,
+                range.start,
+                free1,
+                floor,
+                pf.is_some(),
+            )?
+        } else {
+            None
+        };
+        let free1 = if pending { gpu.mem_info()?.0 } else { free1 };
         ensure!(
             free1 >= floor,
             "the model, KV cache and prefill scratch leave {} MB of VRAM free, under the {} MB \
@@ -1897,7 +1949,10 @@ impl<'a> GpuModel<'a> {
             None
         };
         let moe_layers: Vec<usize> = range.clone().filter(|&il| c.is_moe_layer(il)).collect();
-        let worker = if !moe_layers.is_empty() {
+        let worker = if let Some(sp) = &split {
+            let ls = (0..c.n_layer).filter(|&il| sp.cpu[il].is_some()).collect();
+            Some(CpuWorker::with_dense(m, &*gpu, ls, sp.cpu.clone())?)
+        } else if !moe_layers.is_empty() {
             Some(CpuWorker::new(m, &*gpu, moe_layers)?)
         } else {
             None
@@ -2051,7 +2106,157 @@ impl<'a> GpuModel<'a> {
             row_tokens: 0,
             cpu_frac: 0.5,
             kv_stage,
+            split,
         })
+    }
+
+    /// Uploads the dense FFNs `load_part` left `Ffn::Pending`: whole when they fit in `free` less `floor` (or in
+    /// `SPARK_DENSE_GPU_MB`), else split with the CPU (`dense_split`) at the largest cut whose GPU parts and prefill
+    /// staging buffer fit. `layers[i]` is layer `first + i`; `staging`: the model prefills in chunks.
+    fn place_dense(
+        m: &Model,
+        gpu: &dyn Backend,
+        layers: &mut [Layer],
+        first: usize,
+        free: usize,
+        floor: usize,
+        staging: bool,
+    ) -> anyhow::Result<Option<DenseSplit>> {
+        use crate::dense_split as ds;
+        // Allocation granularity and the driver's own use while the FFN goes up.
+        const SLACK: usize = 64 << 20;
+        let c = &m.cfg;
+        let pending: Vec<usize> = (0..layers.len())
+            .filter(|&i| matches!(layers[i].ffn, Ffn::Pending))
+            .collect();
+        let mats = |il: usize| -> anyhow::Result<[crate::weights::Tensor<'_>; 3]> {
+            Ok([
+                m.w.layer(il, "ffn_gate.weight")?,
+                m.w.layer(il, "ffn_up.weight")?,
+                m.w.layer(il, "ffn_down.weight")?,
+            ])
+        };
+        // F16 goes up widened to F32 (`upload_type`).
+        let up_bytes =
+            |t: &crate::weights::Tensor| t.data.len() * if t.ty == GgmlType::F16 { 2 } else { 1 };
+        let mut need = 0;
+        for &i in &pending {
+            need += mats(first + i)?.iter().map(up_bytes).sum::<usize>();
+        }
+        // Whole when the FFN leaves the margin free, as before the split existed; a split keeps some slack besides.
+        let (whole, budget) = match ds::gpu_budget() {
+            Some(b) => (b, b),
+            None => (
+                free.saturating_sub(floor),
+                free.saturating_sub(floor + SLACK),
+            ),
+        };
+        if need <= whole {
+            for &i in &pending {
+                let [g, u, d] = mats(first + i)?;
+                layers[i].ffn = Ffn::Dense {
+                    gate: gpu.upload(&g)?,
+                    up: gpu.upload(&u)?,
+                    down: gpu.upload(&d)?,
+                };
+            }
+            return Ok(None);
+        }
+        let mb = |b: usize| b >> 20;
+        let (n_ff, ne) = (c.n_ff, c.n_embd);
+        let mut lb = Vec::with_capacity(pending.len());
+        for &i in &pending {
+            let il = first + i;
+            let [g, u, d] = mats(il)?;
+            for t in [&g, &u, &d] {
+                ensure!(
+                    ds::sliceable(t.ty),
+                    "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left, and blk.{il}'s {} weights \
+                    cannot be split with the CPU: lower --ctx, use --kv q4, or pick a smaller quantization",
+                    mb(need),
+                    mb(budget),
+                    t.ty.name()
+                );
+            }
+            ensure!(
+                (g.rows, g.cols, u.rows, u.cols, d.rows, d.cols) == (n_ff, ne, n_ff, ne, ne, n_ff),
+                "blk.{il}: dense FFN shapes gate {}x{}, up {}x{}, down {}x{} do not match n_ff {n_ff}, n_embd {ne}",
+                g.rows,
+                g.cols,
+                u.rows,
+                u.cols,
+                d.rows,
+                d.cols
+            );
+            lb.push(ds::LayerBytes {
+                gate_row: g.row_bytes(),
+                up_row: u.row_bytes(),
+                down_unit: ne * d.ty.row_bytes(ds::ALIGN as u64),
+            });
+        }
+        let plan = ds::plan(&lb, n_ff, budget, staging).with_context(|| {
+            format!(
+                "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left, not even split with the CPU: \
+                lower --ctx, use --kv q4 or a smaller --chunk, or close programs using VRAM",
+                mb(need),
+                mb(budget)
+            )
+        })?;
+        let cut = plan.cut;
+        let t0 = std::time::Instant::now();
+        let mut cpu: Vec<Option<ds::DenseCpu>> = (0..c.n_layer).map(|_| None).collect();
+        let mut ram = 0;
+        for (&i, l) in pending.iter().zip(&lb) {
+            let il = first + i;
+            let [g, u, d] = mats(il)?;
+            let left = ds::cols(&d, 0, cut);
+            let down = crate::weights::Tensor {
+                ty: d.ty,
+                cols: cut,
+                rows: ne,
+                data: &left,
+                scale: d.scale,
+            };
+            layers[i].ffn = Ffn::Split {
+                gate: gpu.upload(&ds::rows(&g, 0, cut))?,
+                up: gpu.upload(&ds::rows(&u, 0, cut))?,
+                down: gpu.upload(&down)?,
+            };
+            drop(left);
+            let part = ds::DenseCpu {
+                cut,
+                n_ff,
+                n_embd: ne,
+                down: ds::cols(&d, cut, n_ff).into_boxed_slice(),
+                down_ty: d.ty,
+                down_scale: d.scale,
+            };
+            ram += l.span(n_ff - cut);
+            cpu[il] = Some(part);
+        }
+        let logits = gpu.zeros::<f32>(TMAX)?;
+        let table = gpu.zeros::<i32>(1)?;
+        gpu.put(&[-1i32], &table, 0)?;
+        let stage = if staging {
+            Some(gpu.alloc(plan.stage)?)
+        } else {
+            None
+        };
+        crate::say!(
+            "dense FFN split: {} of {} MB on the GPU ({cut} of {n_ff} inner rows a layer), {} MB in RAM for the CPU, \
+            {} MB of VRAM to stage it in prefill ({:.1} s)",
+            mb(plan.gpu),
+            mb(need),
+            mb(ram),
+            mb(plan.stage),
+            t0.elapsed().as_secs_f64()
+        );
+        Ok(Some(DenseSplit {
+            cpu: std::sync::Arc::new(cpu),
+            logits,
+            table,
+            stage,
+        }))
     }
 
     /// Clear KV and recurrent state (and forget the `prefill_cached` prefix, whose KV this zeroes).
@@ -6388,7 +6593,11 @@ impl<'a> GpuModel<'a> {
             }
             let post_hq = match &l.ffn {
                 _ if dense.is_some() => 0,
-                Ffn::Dense { down, .. } if vg && ne % 64 == 0 && down.cols % 64 == 0 => 0,
+                Ffn::Dense { down, .. } | Ffn::Split { down, .. }
+                    if vg && ne % 64 == 0 && down.cols % 64 == 0 =>
+                {
+                    0
+                }
                 _ => p("hq"),
             };
             if let Some((_, mhc_a, mhc_f)) = &l.mhc {
@@ -6480,6 +6689,69 @@ impl<'a> GpuModel<'a> {
                     }
                     return Ok(p("ye"));
                 }
+                Ffn::Split { gate, up, down } => {
+                    let (sp, w) = (self.split.as_ref().unwrap(), worker.unwrap());
+                    let cut = down.cols;
+                    let mb = w.dev + (4 * il * w.layout.stride) as u64;
+                    let slots = self.slots.addr();
+                    if !resume {
+                        self.mailbox_writes.set(self.mailbox_writes.get() + 1);
+                        // One routed expert that always misses: the route posts h and raises the worker's request
+                        // first, so the CPU part runs while the GPU computes its own.
+                        g.moe_route(
+                            sp.logits.addr(),
+                            1,
+                            1,
+                            0.0,
+                            sp.table.addr(),
+                            self.ids.addr(),
+                            p("wts"),
+                            slots,
+                            p("wh"),
+                            p("h"),
+                            mb,
+                            ne,
+                            w.layout.h,
+                            step,
+                            nt,
+                            0,
+                            false,
+                        )?;
+                        if vg && ne % 64 == 0 && cut % 64 == 0 {
+                            g.gemm_dense(gate, nt, p("h"), ne, p("ge"), cut, 0)?;
+                            g.gemm_dense(
+                                up,
+                                nt,
+                                p("h"),
+                                ne,
+                                p("ge"),
+                                cut,
+                                1 | crate::backend::SAME_X,
+                            )?;
+                            g.gemm_dense(down, nt, p("ge"), cut, p("ye"), ne, 0)?;
+                        } else {
+                            g.batch(&mut || mv2(gate, up, "ge", "ue"))?;
+                            let q = sw(down.ty, "ge", "ue", cut, nt, "ffq")?;
+                            g.gemvq(down, p("ge"), cut, q, p("ye"), ne, nt)?;
+                        }
+                    }
+                    // x += the GPU part ("ye", in the shared expert's place) and the CPU part once the worker answers.
+                    g.moe_combine(
+                        x,
+                        p("ye"),
+                        p("wh"),
+                        1,
+                        p("ye"),
+                        0,
+                        mb,
+                        w.layout.y,
+                        step,
+                        slots,
+                        ne,
+                        nt,
+                    )?;
+                }
+                Ffn::Pending => unreachable!("a dense FFN left pending after the load"),
                 Ffn::Moe { router, shared } => {
                     let k = c.n_expert_used;
                     let kt = nt * k;

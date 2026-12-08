@@ -4460,6 +4460,59 @@ pub fn experts_multi(
     ys
 }
 
+/// The CPU part of layer `il`'s split dense FFN (`dense_split`) for each input of `hs`:
+/// down[:, cut..] · (silu(gate[cut..] h) ⊙ up[cut..] h). Gate and up are read in place from the mapped file.
+pub fn dense_rows(
+    m: &Model,
+    il: usize,
+    part: &crate::dense_split::DenseCpu,
+    hs: &[Vec<f32>],
+) -> Vec<Vec<f32>> {
+    let t = |s: &str| m.w.layer(il, s).unwrap_or_else(|e| panic!("{e:#}"));
+    dense_part(&t("ffn_gate.weight"), &t("ffn_up.weight"), part, hs)
+}
+
+/// `dense_rows` on given gate and up tensors (all `n_ff` rows; the part takes rows `part.cut..`). Each weight row is
+/// read once for all of `hs` (four at a time where the type has `int_dot4`), so a verify batch costs about the
+/// weight reads of one token.
+pub fn dense_part(
+    gate: &Tensor,
+    up: &Tensor,
+    part: &crate::dense_split::DenseCpu,
+    hs: &[Vec<f32>],
+) -> Vec<Vec<f32>> {
+    let (cut, nf, ne, nt) = (part.cut, part.n_ff, part.n_embd, hs.len());
+    if nt == 0 {
+        return vec![];
+    }
+    let ff = nf - cut;
+    let g = crate::dense_split::rows(gate, cut, nf);
+    let u = crate::dense_split::rows(up, cut, nf);
+    let all: Vec<usize> = (0..nt).collect();
+    // gu: gate rows then up rows, each row holding its value for every input (row r of input j at r * nt + j).
+    let mut gu = vec![0f32; 2 * ff * nt];
+    if g.ty == u.ty {
+        group_rows(&[(g, &all), (u, &all)], hs, &mut gu);
+    } else {
+        let (a, b) = gu.split_at_mut(ff * nt);
+        group_rows(&[(g, &all)], hs, a);
+        group_rows(&[(u, &all)], hs, b);
+    }
+    let acts: Vec<Vec<f32>> = (0..nt)
+        .into_par_iter()
+        .map(|j| {
+            (0..ff)
+                .map(|r| ops::silu(gu[r * nt + j]) * gu[(ff + r) * nt + j])
+                .collect()
+        })
+        .collect();
+    let mut o = vec![0f32; ne * nt];
+    group_rows(&[(part.down(), &all)], &acts, &mut o);
+    (0..nt)
+        .map(|j| (0..ne).map(|r| o[r * nt + j]).collect())
+        .collect()
+}
+
 /// The output of each (token, expert, _) pair of layer `il`, unweighted, as rows of n_embd in pair order: the experts
 /// of every pair in the two parallel passes of `experts_multi`.
 pub fn expert_rows(

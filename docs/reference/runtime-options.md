@@ -5,7 +5,7 @@
 Use this guide for terminal and browser chat, API requests, caching, calibration and hosting.
 
 - [Terminal](#terminal) · [Chat and Monitor](#chat-page) · [Logs](#request-logs) · [Flags](#flags)
-- [Server API](#server-api) · [Prompt caching](#prompt-caching) · [Multiple GPUs](#several-gpus) · [Page cache](#page-cache)
+- [Server API](#server-api) · [Prompt caching](#prompt-caching) · [Multiple GPUs](#several-gpus) · [Dense models larger than VRAM](#dense-split) · [Page cache](#page-cache)
 - [Calibration](#calibration) · [Deployment and hosting](#deployment)
 
 <a id="usage"></a>
@@ -526,6 +526,34 @@ The two-card plan uses these knobs:
 | `SPARK_DS_ATTN_KP4` | off | `1` selects the four-query 128-key prefill for the A/B |
 
 `SPARK_INKLING2_MODEL` (path to the GGUF) only selects the model for `tests/inkling2_forward.rs`.
+
+<a id="dense-split"></a>
+
+## Dense models larger than VRAM
+
+When the FFN weights of a dense model do not fit in the VRAM that the rest of the model, the KV cache and the scratch
+buffers leave, `--gpu` splits every layer's FFN between the card and the CPU instead of stopping the load. Every
+layer keeps the same leading share of its FFN inner rows in VRAM. The CPU worker computes the rest from RAM while the
+GPU computes its share, and the two are added into the layer's output. The load prints the split:
+
+    dense FFN split: A of B MB on the GPU (C of D inner rows a layer), E MB in RAM for the CPU, F MB of VRAM to stage it in prefill
+
+- Decode reads the RAM share once a token at the speed of system memory, beside the GPU's share. A small RAM share
+  stays mostly hidden behind the GPU's work; a large one sets the pace.
+- Prefill copies each layer's RAM share into a VRAM staging buffer and runs it on the card, so a long prompt stays
+  close to its all-GPU speed. The copies cost about the same for every prefill chunk, so a larger `--chunk` spreads
+  them over more tokens.
+- An MTP draft checks its tokens in one pass over the weights, the RAM share included.
+- `SPARK_KV_HOST=N` moves the KV cache of layers N and up to RAM. Each GB it frees in VRAM keeps another GB of weights
+  on the card. KV in RAM costs only as much as the context holds, weights in RAM cost the same on every token.
+- The split needs one GPU, `--parallel 1`, no `--lora`, no rotated (`prism.hadamard`) file, and FFN weights of a type
+  with blocks of at most 256 values (not F16 or the trellis types). Otherwise a model that does not fit stops the load
+  as before. Models with routed experts use the expert cache instead.
+- `SPARK_DENSE_SPLIT=0` turns the split off. `SPARK_DENSE_GPU_MB=N` gives the FFN weights and the staging buffer N MB
+  of VRAM instead of what the load leaves free; below the FFN's size it forces a split. `tests/dense_split.rs`
+  compares a forced split with the whole FFN in VRAM on the dense GGUF in `SPARK_DENSE_MODEL`.
+
+Speed on real hardware has not been recorded yet.
 
 ## Page cache
 

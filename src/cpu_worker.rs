@@ -5,6 +5,7 @@
 //! GPU combine kernel waits on only if the layer missed.
 
 use crate::backend::{Backend, Buf};
+use crate::dense_split::DenseCpu;
 use crate::model::Model;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering, fence};
 use std::sync::{Arc, mpsc};
@@ -65,8 +66,19 @@ pub struct CpuWorker {
 impl CpuWorker {
     /// Mailboxes cover layers up to the largest of `moe_layers`. Safety: `m` must outlive the worker (it is joined on drop).
     pub fn new(m: &Model, gpu: &dyn Backend, moe_layers: Vec<usize>) -> anyhow::Result<CpuWorker> {
+        Self::with_dense(m, gpu, moe_layers, Arc::new(Vec::new()))
+    }
+
+    /// `new` that also answers the split dense FFN layers (`dense_split`): layer `il` of `moe_layers` with a part in
+    /// `dense[il]` is one routed expert that always misses, and the worker computes that part for every token.
+    pub fn with_dense(
+        m: &Model,
+        gpu: &dyn Backend,
+        moe_layers: Vec<usize>,
+        dense: Arc<Vec<Option<DenseCpu>>>,
+    ) -> anyhow::Result<CpuWorker> {
         let c = &m.cfg;
-        let layout = Mailbox::new(c.n_expert_used, c.n_embd);
+        let layout = Mailbox::new(c.n_expert_used.max(1), c.n_embd);
         let len = layout.stride * moe_layers.iter().max().map_or(0, |&il| il + 1);
         let (mem, host) = gpu.host_mailbox(len)?;
         let (host, dev) = (host as usize, mem.addr());
@@ -78,7 +90,7 @@ impl CpuWorker {
         );
         let (st, bn) = (stop.clone(), busy_ns.clone());
         let mp = m as *const Model as usize;
-        let lay = Mailbox::new(c.n_expert_used, c.n_embd);
+        let lay = Mailbox::new(c.n_expert_used.max(1), c.n_embd);
         let layers = moe_layers.clone();
         // SPARK_TEST_WORKER_DELAY=ms: answer some requests (layer and seq picked by a hash) that much later, as a
         // worker reading experts from a cold drive would (tests the combines that give up).
@@ -126,55 +138,98 @@ impl CpuWorker {
                             // uncached read (~130 us for one activation).
                             let mut v = vec![0u32; (3 * kt).next_multiple_of(4)];
                             unsafe { read_wc(at(IDS), &mut v) };
-                            let missed: Vec<usize> = (0..kt)
-                                .filter(|&j| (v[2 * kt + j] as i32) < 0)
-                                .map(|j| v[j] as usize)
-                                .collect();
-                            if !missed.is_empty() {
-                                // Gate and up first: they are read first.
-                                pre.send(
-                                    [
-                                        "ffn_gate_exps.weight",
-                                        "ffn_up_exps.weight",
-                                        "ffn_down_exps.weight",
-                                    ]
-                                    .iter()
-                                    .filter_map(|s| m.w.layer(il, s).ok())
-                                    .flat_map(|t| {
-                                        missed
-                                            .iter()
-                                            .map(move |&e| {
-                                                let d = t.expert(e, m.cfg.n_expert).data;
-                                                (d.as_ptr() as usize, d.len())
-                                            })
-                                            .collect::<Vec<_>>()
+                            if let Some(part) = dense.get(il).and_then(Option::as_ref) {
+                                // A split dense FFN: one pass over the layer's CPU part for every token's h.
+                                let hs: Vec<Vec<f32>> = (0..nt)
+                                    .map(|t| {
+                                        let mut h = vec![0u32; n];
+                                        unsafe { read_wc(at(lay.h + t * n), &mut h) };
+                                        h.into_iter().map(f32::from_bits).collect()
                                     })
-                                    .collect(),
-                                );
-                            }
-                            if nt > 1 {
-                                // A verify batch: one pass over each missed expert's weights for all of its tokens.
-                                let (mut hs, mut sels, mut rows) =
-                                    (Vec::new(), Vec::new(), Vec::new());
-                                for t in 0..nt {
-                                    let sel: Vec<(usize, f32)> = (t * k..(t + 1) * k)
-                                        .filter(|&j| (v[2 * kt + j] as i32) < 0)
-                                        .map(|j| (v[j] as usize, f32::from_bits(v[kt + j])))
-                                        .collect();
-                                    if sel.is_empty() {
-                                        continue;
-                                    }
-                                    let mut h = vec![0u32; n];
-                                    unsafe { read_wc(at(lay.h + t * n), &mut h) };
-                                    hs.push(
-                                        h.into_iter().map(f32::from_bits).collect::<Vec<f32>>(),
-                                    );
-                                    sels.push(sel);
-                                    rows.push(t);
+                                    .collect();
+                                let ys = crate::cpu_moe::dense_rows(m, il, part, &hs);
+                                for (t, y) in ys.iter().enumerate() {
+                                    unsafe {
+                                        std::ptr::copy_nonoverlapping(
+                                            y.as_ptr(),
+                                            at(lay.y + t * n) as *mut f32,
+                                            n,
+                                        )
+                                    };
                                 }
-                                if !hs.is_empty() {
-                                    let ys = crate::cpu_moe::experts_multi(m, il, &hs, &sels);
-                                    for (y, &t) in ys.iter().zip(&rows) {
+                            } else {
+                                let missed: Vec<usize> = (0..kt)
+                                    .filter(|&j| (v[2 * kt + j] as i32) < 0)
+                                    .map(|j| v[j] as usize)
+                                    .collect();
+                                if !missed.is_empty() {
+                                    // Gate and up first: they are read first.
+                                    pre.send(
+                                        [
+                                            "ffn_gate_exps.weight",
+                                            "ffn_up_exps.weight",
+                                            "ffn_down_exps.weight",
+                                        ]
+                                        .iter()
+                                        .filter_map(|s| m.w.layer(il, s).ok())
+                                        .flat_map(|t| {
+                                            missed
+                                                .iter()
+                                                .map(move |&e| {
+                                                    let d = t.expert(e, m.cfg.n_expert).data;
+                                                    (d.as_ptr() as usize, d.len())
+                                                })
+                                                .collect::<Vec<_>>()
+                                        })
+                                        .collect(),
+                                    );
+                                }
+                                if nt > 1 {
+                                    // A verify batch: one pass over each missed expert's weights for all of its tokens.
+                                    let (mut hs, mut sels, mut rows) =
+                                        (Vec::new(), Vec::new(), Vec::new());
+                                    for t in 0..nt {
+                                        let sel: Vec<(usize, f32)> = (t * k..(t + 1) * k)
+                                            .filter(|&j| (v[2 * kt + j] as i32) < 0)
+                                            .map(|j| (v[j] as usize, f32::from_bits(v[kt + j])))
+                                            .collect();
+                                        if sel.is_empty() {
+                                            continue;
+                                        }
+                                        let mut h = vec![0u32; n];
+                                        unsafe { read_wc(at(lay.h + t * n), &mut h) };
+                                        hs.push(
+                                            h.into_iter().map(f32::from_bits).collect::<Vec<f32>>(),
+                                        );
+                                        sels.push(sel);
+                                        rows.push(t);
+                                    }
+                                    if !hs.is_empty() {
+                                        let ys = crate::cpu_moe::experts_multi(m, il, &hs, &sels);
+                                        for (y, &t) in ys.iter().zip(&rows) {
+                                            unsafe {
+                                                std::ptr::copy_nonoverlapping(
+                                                    y.as_ptr(),
+                                                    at(lay.y + t * n) as *mut f32,
+                                                    n,
+                                                )
+                                            };
+                                        }
+                                    }
+                                } else {
+                                    for t in 0..nt {
+                                        let sel: Vec<(usize, f32)> = (t * k..(t + 1) * k)
+                                            .filter(|&j| (v[2 * kt + j] as i32) < 0)
+                                            .map(|j| (v[j] as usize, f32::from_bits(v[kt + j])))
+                                            .collect();
+                                        if sel.is_empty() {
+                                            continue;
+                                        }
+                                        let mut h = vec![0u32; n];
+                                        unsafe { read_wc(at(lay.h + t * n), &mut h) };
+                                        let h: Vec<f32> =
+                                            h.into_iter().map(f32::from_bits).collect();
+                                        let y = crate::cpu_moe::experts(m, il, &h, &sel);
                                         unsafe {
                                             std::ptr::copy_nonoverlapping(
                                                 y.as_ptr(),
@@ -183,27 +238,6 @@ impl CpuWorker {
                                             )
                                         };
                                     }
-                                }
-                            } else {
-                                for t in 0..nt {
-                                    let sel: Vec<(usize, f32)> = (t * k..(t + 1) * k)
-                                        .filter(|&j| (v[2 * kt + j] as i32) < 0)
-                                        .map(|j| (v[j] as usize, f32::from_bits(v[kt + j])))
-                                        .collect();
-                                    if sel.is_empty() {
-                                        continue;
-                                    }
-                                    let mut h = vec![0u32; n];
-                                    unsafe { read_wc(at(lay.h + t * n), &mut h) };
-                                    let h: Vec<f32> = h.into_iter().map(f32::from_bits).collect();
-                                    let y = crate::cpu_moe::experts(m, il, &h, &sel);
-                                    unsafe {
-                                        std::ptr::copy_nonoverlapping(
-                                            y.as_ptr(),
-                                            at(lay.y + t * n) as *mut f32,
-                                            n,
-                                        )
-                                    };
                                 }
                             }
                             // SeqCst fences (mfence on x86) also order and flush write-combining stores (Vulkan maps the
