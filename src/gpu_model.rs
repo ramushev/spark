@@ -1902,6 +1902,30 @@ impl<'a> GpuModel<'a> {
         let floor = vram_margin.min(512 << 20);
         let pending = layers.iter().any(|l| matches!(l.ffn, Ffn::Pending));
         let split = if pending {
+            // What took the VRAM, for the error when not even a split fits.
+            let kv_vram: usize = layers
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| !crate::host_attn::on_host(range.start + i))
+                .filter_map(|(_, l)| match &l.mixer {
+                    Mixer::Attn { kc, vc, .. } => {
+                        Some(kc.iter().chain(vc).map(|b| b.len()).sum::<usize>())
+                    }
+                    _ => None,
+                })
+                .sum();
+            let pf_vram = pf.as_ref().map_or(0, |p| p.bytes());
+            let total = gpu.mem_info()?.1;
+            let used = free0.saturating_sub(free1);
+            let why = format!(
+                "{} of {} MB were free when the load started; the KV cache took {} MB for {kv0} tokens, prefill \
+                scratch {} MB, the other weights and state {} MB",
+                free0 >> 20,
+                total >> 20,
+                kv_vram >> 20,
+                pf_vram >> 20,
+                used.saturating_sub(kv_vram + pf_vram) >> 20
+            );
             Self::place_dense(
                 m,
                 &*gpu,
@@ -1910,6 +1934,7 @@ impl<'a> GpuModel<'a> {
                 free1,
                 floor,
                 pf.is_some(),
+                &why,
             )?
         } else {
             None
@@ -2112,7 +2137,8 @@ impl<'a> GpuModel<'a> {
 
     /// Uploads the dense FFNs `load_part` left `Ffn::Pending`: whole when they fit in `free` less `floor` (or in
     /// `SPARK_DENSE_GPU_MB`), else split with the CPU (`dense_split`) at the largest cut whose GPU parts and prefill
-    /// staging buffer fit. `layers[i]` is layer `first + i`; `staging`: the model prefills in chunks.
+    /// staging buffer fit. `layers[i]` is layer `first + i`; `staging`: the model prefills in chunks; `why`: what
+    /// took the VRAM before, for the errors.
     fn place_dense(
         m: &Model,
         gpu: &dyn Backend,
@@ -2121,6 +2147,7 @@ impl<'a> GpuModel<'a> {
         free: usize,
         floor: usize,
         staging: bool,
+        why: &str,
     ) -> anyhow::Result<Option<DenseSplit>> {
         use crate::dense_split as ds;
         // Allocation granularity and the driver's own use while the FFN goes up.
@@ -2171,8 +2198,9 @@ impl<'a> GpuModel<'a> {
             for t in [&g, &u, &d] {
                 ensure!(
                     ds::sliceable(t.ty),
-                    "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left, and blk.{il}'s {} weights \
-                    cannot be split with the CPU: lower --ctx, use --kv q4, or pick a smaller quantization",
+                    "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left ({why}), and blk.{il}'s {} \
+                    weights cannot be split with the CPU: use --kv q4 (a quarter of f16's KV cache) or q8 (half), \
+                    lower --ctx, or pick a smaller quantization",
                     mb(need),
                     mb(budget),
                     t.ty.name()
@@ -2196,8 +2224,9 @@ impl<'a> GpuModel<'a> {
         }
         let plan = ds::plan(&lb, n_ff, budget, staging).with_context(|| {
             format!(
-                "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left, not even split with the CPU: \
-                lower --ctx, use --kv q4 or a smaller --chunk, or close programs using VRAM",
+                "the dense FFN weights ({} MB) do not fit in the {} MB of VRAM left, not even split with the CPU \
+                ({why}): use --kv q4 (a quarter of f16's KV cache) or q8 (half), lower --ctx or --chunk, or close \
+                programs using VRAM",
                 mb(need),
                 mb(budget)
             )
