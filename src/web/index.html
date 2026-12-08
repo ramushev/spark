@@ -72,7 +72,6 @@ label output { float: right; color: var(--accent); font-variant-numeric: tabular
 .tags { display: flex; flex-wrap: wrap; gap: 4px; font-size: 11px; }
 .tags i { font-style: normal; padding: 0 5px; border: 1px solid var(--line); border-radius: 2px; color: var(--muted); }
 .fit { font-size: 11px; text-align: right; color: var(--muted); }
-.fit.ok { color: var(--accent); } .fit.mid { color: var(--num); } .fit.no { color: var(--bad); }
 :focus-visible { outline: 1px solid var(--accent); outline-offset: 2px; }
 input, select, textarea { background: var(--bg); border: 1px solid var(--line); border-radius: 2px; padding: 4px 8px; width: 100%; }
 .icon { width: 16px; height: 16px; display: block; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
@@ -1483,16 +1482,15 @@ function tags(m) {
 // real placement only if this proves misleading.
 function fit(bytes) {
   const s = lastStats, v = s?.vram?.[1] || 0, r = s?.system?.ram_total || 0;
-  if (!v && !r) return ['', ''];
+  if (!v && !r) return '';
   const gpu = v ? 'VRAM + ' : '';
-  if (v && bytes * 1.1 <= v) return ['ok', 'VRAM'];
-  if (bytes <= v + r * .8) return ['mid', gpu + 'RAM'];
-  return ['no', gpu + 'RAM + SSD'];
+  if (v && bytes * 1.1 <= v) return 'VRAM';
+  if (bytes <= v + r * .8) return gpu + 'RAM';
+  return gpu + 'RAM + SSD';
 }
 function modelRow(m) {
-  const [cls, text] = fit(m.bytes);
   return `<span class="mrow" title="${esc(m.id)}"><b>${esc(m.id.split('/').pop().replace(/\.gguf$/i, ''))}</b><span class="sz">${gb(m.bytes)}</span>`
-    + `<span class="tags">${tags(m)}</span><span class="fit ${cls}" title="Where it runs, estimated from the file size">${text}</span></span>`;
+    + `<span class="tags">${tags(m)}</span><span class="fit" title="Where it runs, estimated from the file size">${fit(m.bytes)}</span></span>`;
 }
 let known = [], hfFiles = [];   // models on this computer; files of the Hugging Face repo that was looked up
 let modelsGeneration = 0, modelsPending = 0, modelsState = '';
