@@ -342,7 +342,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
   </div>
   <nav id="settings-nav" class="context-nav" aria-label="Settings categories" hidden>
     <a href="/settings/models" data-settings-section="models" aria-controls="settings-models">Models</a>
-    <a href="/settings/replies" data-settings-section="replies" aria-controls="settings-replies">Chat defaults</a>
+    <a href="/settings/replies" data-settings-section="replies" aria-controls="settings-replies">Chat</a>
     <a href="/settings/tools" data-settings-section="tools" aria-controls="settings-tools">Tools</a>
     <a href="/settings/connections" data-settings-section="connection" aria-controls="settings-connection">Access</a>
   </nav>
@@ -374,8 +374,8 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
   </div>
   <div class="overview" id="dash-overview">
     <div class="rates" id="dash-rates">
-      <section class="card kpi kpi-decode"><h2 id="dash-decode-label">Last decode</h2><div class="rate" id="dash-decode">—</div><p class="unit">tokens / second</p><svg class="chart" id="dash-decode-chart" viewBox="0 0 220 60" preserveAspectRatio="none" role="img" aria-label="Live decode throughput over the last 60 seconds"></svg><div class="chart-axis" aria-hidden="true"><span>60 s ago</span><span>now</span></div><p class="rate-foot" id="dash-decode-note">No completed replies yet</p></section>
-      <section class="card kpi kpi-prefill"><h2>Last prefill</h2><div class="rate" id="dash-prefill">—</div><p class="unit">tokens / second</p><svg class="chart" id="dash-prefill-chart" viewBox="0 0 220 60" preserveAspectRatio="none" role="img" aria-label="Completed prompt averages over the last 60 seconds"></svg><div class="chart-axis" aria-hidden="true"><span>60 s ago</span><span>now</span></div><p class="rate-foot" id="dash-prefill-note">No prompt processed yet</p></section>
+      <section class="card kpi kpi-decode"><h2 id="dash-decode-label">Last decode</h2><div class="rate" id="dash-decode">—</div><p class="unit">tokens / second</p><div class="chart-box"><svg class="chart" id="dash-decode-chart" viewBox="0 0 220 60" preserveAspectRatio="none" role="img" aria-label="Live decode throughput over the last 60 seconds"></svg><span class="chart-scale" id="dash-decode-scale" aria-hidden="true" hidden></span><p class="chart-empty" id="dash-decode-empty">No measurements in the last 60 s</p></div><div class="chart-axis" aria-hidden="true"><span>60 s ago</span><span>now</span></div><p class="rate-foot" id="dash-decode-note">No completed replies yet</p></section>
+      <section class="card kpi kpi-prefill"><h2>Last prefill</h2><div class="rate" id="dash-prefill">—</div><p class="unit">tokens / second</p><div class="chart-box"><svg class="chart" id="dash-prefill-chart" viewBox="0 0 220 60" preserveAspectRatio="none" role="img" aria-label="Completed prompt averages over the last 60 seconds"></svg><span class="chart-scale" id="dash-prefill-scale" aria-hidden="true" hidden></span><p class="chart-empty" id="dash-prefill-empty">No measurements in the last 60 s</p></div><div class="chart-axis" aria-hidden="true"><span>60 s ago</span><span>now</span></div><p class="rate-foot" id="dash-prefill-note">No prompt processed yet</p></section>
       <section class="card kpi facts"><h2>Session</h2><dl id="dash-facts"></dl></section>
     </div>
     <section id="dash-system-card" class="card system-card" aria-labelledby="dash-system-title">
@@ -493,7 +493,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
       </div>
     </section>
     <section id="settings-replies" class="settings-pane" hidden aria-labelledby="settings-replies-title">
-      <header><h2 id="settings-replies-title">Chat defaults</h2></header>
+      <header><h2 id="settings-replies-title">Chat</h2></header>
       <div class="settings-body">
         <section class="settings-group" aria-labelledby="chat-preset-title">
           <h3 id="chat-preset-title">Presets</h3>
@@ -645,7 +645,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
   <div class="settings-body">
     <label for="csystem">Instructions for this chat</label>
     <textarea id="csystem" rows="3"></textarea>
-    <p class="note">Leave blank to use Chat defaults.</p>
+    <p class="note">Leave blank to use the default instructions in Settings → Chat.</p>
   </div>
 </dialog>
 
@@ -1502,6 +1502,7 @@ drop($('files'), o => { const f = hfFiles.find(f => f.file === o.value); return 
 const EO = { ectx: 'ctx', emtp: 'mtp', ekv: 'kv', ecache: 'cache_ram', emargin: 'vram_margin', echunk: 'chunk' };
 let engineSettings = null, loadingModel = false;
 drop($('ekv'));
+drop($('logs-filter'));
 for (const id in EO) for (const ev of ['input', 'change']) $(id).addEventListener(ev, () => {
   const field = $(id);
   if (field.value && field.value !== field.dataset.applied) field.dataset.dirty = '1';

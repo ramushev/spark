@@ -51,6 +51,8 @@ function chart(id, values, now, shown = 0, continuous = true) {
   const max = STEPS.find(n => n >= peak * 1.15) || Math.ceil(peak * 1.15 / 10000) * 10000;
   const name = id === 'prefill-chart' ? 'Completed prompt averages' : 'Live decode throughput';
   const color = id === 'prefill-chart' ? 'var(--sky)' : 'var(--accent)';
+  // The scale and empty-state labels are HTML beside the chart: text inside the stretched SVG would be distorted.
+  const scale = typeof id === 'string' ? $(id.replace('chart', 'scale')) : null, empty = typeof id === 'string' ? $(id.replace('chart', 'empty')) : null;
   svg.replaceChildren();
   svg.setAttribute('aria-label', `${name} over the last 60 seconds. Scale: 0 to ${max.toLocaleString()} tokens per second.`);
   const shape = (tag, attrs, text) => {
@@ -60,7 +62,6 @@ function chart(id, values, now, shown = 0, continuous = true) {
     svg.append(e);
   };
   shape('line', { x1: 0, x2: 220, y1: 55, y2: 55, stroke: 'var(--line)', 'vector-effect': 'non-scaling-stroke' });
-  shape('text', { x: 220, y: 8, fill: 'var(--muted)', 'font-size': 9, 'text-anchor': 'end' }, `${fmt(max)} tok/s`);
   let segment = [], lastAt = null, measured = false;
   const flush = () => {
     if (segment.length === 1) shape('circle', { cx: segment[0][0], cy: segment[0][1], r: 1.8, fill: color });
@@ -78,7 +79,9 @@ function chart(id, values, now, shown = 0, continuous = true) {
     lastAt = p.at; measured = true;
   }
   flush();
-  if (!measured) shape('text', { x: 0, y: 36, fill: 'var(--muted)', 'font-size': 10 }, 'No measurements in the last 60 s');
+  if (measured) shape('line', { x1: 0, x2: 220, y1: 10, y2: 10, stroke: 'var(--line)', 'stroke-dasharray': '3 3', 'vector-effect': 'non-scaling-stroke' });
+  if (scale) { scale.textContent = measured ? `${fmt(max)} tok/s` : ''; scale.hidden = !measured; }
+  if (empty) empty.hidden = measured;
 }
 function sample(s, now, wall) {
   const cumulative = Number.isFinite(s.output_tokens), tokens = cumulative ? s.output_tokens : s.live_tokens;

@@ -570,10 +570,15 @@ test('prefill graph uses real timestamps, excludes stale/model-mismatched data a
   dashboard.update(s);
   assert.deepEqual(points('prefill'), [[77, 46], [148.5, 19]], 'only the two actual measurements are plotted at their times');
   assert.match(chart('prefill').attrs['aria-label'], /Scale: 0 to 500/);
+  assert.equal(root.querySelector('#dash-prefill-scale').textContent, '500 tok/s');
+  assert.equal(root.querySelector('#dash-prefill-scale').hidden, false);
+  assert.equal(root.querySelector('#dash-prefill-empty').hidden, true);
+  assert.equal(chart('prefill').children.some(e => e.tagName === 'text'), false, 'labels stay out of the stretched SVG');
   assert.match(root.querySelector('#dash-refresh').textContent, /completed prompt averages/);
   sandbox.advanceTime(61000); dashboard.update(s);
   assert.equal(points('prefill').length, 0);
-  assert.match(chart('prefill').textContent, /No measurements in the last 60 s/);
+  assert.equal(root.querySelector('#dash-prefill-empty').hidden, false, 'an empty chart says it has no measurements');
+  assert.equal(root.querySelector('#dash-prefill-scale').hidden, true, 'an empty chart shows no scale');
 });
 
 test('System keeps five resource cards, includes Spark in total RAM, and does not invent missing telemetry', () => {
@@ -915,7 +920,7 @@ test('rail navigation changes context without interrupting replies or remounting
 
 test('settings categories share the main pane; chat instructions remain a separate dialog', () => {
   const { sandbox: s, nodes, settings, values, html } = navigationEnv();
-  assert.match(html, /data-settings-section="replies"[^>]*>Chat defaults/);
+  assert.match(html, /data-settings-section="replies"[^>]*>Chat</);
   assert.match(html, /data-settings-section="connection"[^>]*>Access/);
   assert.match(html, /id="chat-history"[\s\S]*id="exall"[\s\S]*id="settings-nav"/);
   assert.match(html, /id="chat-export"[\s\S]*id="exmd"[\s\S]*id="settings"/);

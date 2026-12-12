@@ -54,7 +54,8 @@ progress { height: 8px; border-radius: 99px; }
 /* Page headings (Logs, Settings, Monitor use the same pattern) */
 #dashboard h1, .logs-heading h1, .settings-heading h1 { font: 600 22px/1.25 var(--sans); letter-spacing: -.015em; }
 #settings, #logs { padding: 24px 32px 40px; }
-.logs-card, .settings-group, .settings-pane { border-radius: var(--r-lg); }
+/* Settings groups are divided by a top border, not boxed, so they stay square: a radius would bend the line's ends. */
+.logs-card, .settings-pane { border-radius: var(--r-lg); }
 .logs-list-head, .logs-detail-head { padding-block: 14px; }
 .log-row { padding: 10px 14px; }
 .log-row:hover { background: var(--hover); }

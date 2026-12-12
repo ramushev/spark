@@ -19,7 +19,10 @@
 .logs-card { min-width: 0; border: 1px solid var(--line); border-radius: 2px; background: var(--surface); }
 .logs-list-head { padding: 12px; border-bottom: 1px solid var(--line); }
 .logs-list-head h2, .logs-detail-head h2 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
-#logs-filter { width: auto; max-width: 100%; padding: 4px 6px; font-size: 11px; }
+/* The filter is a themed dropdown (drop() in index.html) that keeps its own size and opens to the left. */
+.logs-list-head .drop { flex: 0 1 auto; }
+.logs-list-head .dropbtn { min-height: 30px; gap: 10px; font-size: 12px; }
+.logs-list-head .droplist { left: auto; right: 0; min-width: 200px; }
 #logs-rows { max-height: 65dvh; overflow: auto; }
 .log-row {
   display: grid;

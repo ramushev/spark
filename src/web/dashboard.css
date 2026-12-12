@@ -20,6 +20,9 @@
 #dashboard .kpi-prefill .rate { color: var(--sky); }
 #dashboard .unit { font-size: 12px; color: var(--muted); margin: 6px 0 14px; }
 #dashboard .chart { height: 64px; width: 100%; display: block; overflow: visible; }
+#dashboard .chart-box { position: relative; }
+#dashboard .chart-scale { position: absolute; top: -6px; right: 0; font: 11px/1 var(--mono); color: var(--muted); }
+#dashboard .chart-empty { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; font-size: 12px; color: var(--muted); }
 #dashboard .chart-axis, #panel .chart-axis { display: flex; justify-content: space-between; color: var(--muted); font-size: 11px; margin-top: 2px; }
 #dashboard .rate-foot { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
 #dashboard .facts dl { gap: 10px 16px; font-size: 13px; }

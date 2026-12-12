@@ -50,7 +50,7 @@ Messages can be edited, resent, deleted, regenerated, or continued. Use **Instru
 and **Export chat** to save the conversation as Markdown or JSON. The **Chat history** menu backs up all
 conversations or imports a JSON backup into this browser.
 
-**Settings → Chat defaults** holds the default instructions, reply limit, thinking effort, presets, and advanced
+**Settings → Chat** holds the default instructions, reply limit, thinking effort, presets, and advanced
 sampling. Changes apply to the next reply. **Settings → Tools** lists MCP servers, browser tool selections,
 permissions, and limits. **Settings → Access** shows the access mode, client endpoint, and browser key.
 
@@ -73,7 +73,7 @@ This is the requested ceiling for the next reply, subject to available context; 
 the model's context window. Change the context size in Models and apply and reload to resize that window.
 
 The chat composer's **Think** menu offers **Off**, **Low**, **High** and **Extra high**. It shares the thinking
-effort in **Chat defaults**, so changes in either place apply to the next request. New presets save this setting.
+effort in **Settings → Chat**, so changes in either place apply to the next request. New presets save this setting.
 Qwen4 uses these
 effort levels; other models use the levels they support or only the thinking on/off switch. Effort influences
 reasoning without imposing a thinking-token limit. Existing Think preferences carry over as Off or High.
