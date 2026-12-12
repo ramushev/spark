@@ -18,7 +18,7 @@
 .logs-layout { display: grid; grid-template-columns: minmax(230px, .8fr) minmax(0, 2fr); gap: 14px; align-items: start; }
 .logs-card { min-width: 0; border: 1px solid var(--line); border-radius: 2px; background: var(--surface); }
 .logs-list-head { padding: 12px; border-bottom: 1px solid var(--line); }
-.logs-list-head h2, .logs-detail-head h2 { margin: 0; font-size: 14px; font-weight: 500; overflow-wrap: anywhere; }
+.logs-list-head h2, .logs-detail-head h2 { margin: 0; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 #logs-filter { width: auto; max-width: 100%; padding: 4px 6px; font-size: 11px; }
 #logs-rows { max-height: 65dvh; overflow: auto; }
 .log-row {
@@ -46,7 +46,7 @@
 #logs-finish:empty { display: none; }
 #logs-error, #logs-storage { margin: 0 0 12px; }
 .log-section { margin-top: 14px; }
-.log-section h3, .log-section summary { margin: 0 0 5px; font-size: 12px; font-weight: 500; color: var(--muted); }
+.log-section h3, .log-section summary { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--ink); }
 .log-section summary { cursor: pointer; }
 .log-section pre {
   margin: 0;

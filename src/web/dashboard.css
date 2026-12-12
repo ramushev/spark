@@ -9,7 +9,7 @@
 #dash-device { overflow-wrap: anywhere; }
 
 #dashboard .card { border: 1px solid var(--line); border-radius: var(--r-lg); padding: 18px 20px; background: var(--surface); min-width: 0; }
-#dashboard h2 { font: 600 11px/1.2 var(--sans); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 12px; }
+#dashboard h2 { font: 600 13px/1.3 var(--sans); color: var(--ink); margin: 0 0 12px; }
 #dashboard a { color: var(--accent); text-decoration: none; font-weight: 500; }
 #dashboard a:hover { text-decoration: underline; }
 
@@ -25,13 +25,13 @@
 #dashboard .facts dl { gap: 10px 16px; font-size: 13px; }
 #dashboard .facts dd { color: var(--ink); font-weight: 500; }
 
-/* System: one column per resource, each with its own trace */
+/* System: one row per resource: name, reading, trace and device */
 #dashboard .system-card { padding: 0; container-type: inline-size; overflow: hidden; }
 #dashboard .system-head, #dashboard .system-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 14px 20px; }
 #dashboard .system-head { border-bottom: 1px solid var(--line); flex-wrap: wrap; }
 #dashboard .system-title, #dashboard .system-controls, #dashboard .system-controls > div { display: flex; align-items: center; gap: 8px; }
 #dashboard .system-title { gap: 12px; }
-#dashboard .system-title h2 { margin: 0; font-size: 14px; letter-spacing: 0; text-transform: none; color: var(--ink); }
+#dashboard .system-title h2 { margin: 0; }
 #dash-system-state { font-size: 12px; color: var(--accent); }
 #dash-system-state[data-state=offline] { color: var(--muted); }
 #dash-system-state[data-state=paused] { color: var(--num); }
@@ -39,15 +39,16 @@
 #dashboard .system-controls > div button { border: 0; border-radius: 0; min-height: 28px; padding: 0 12px; background: transparent; font-size: 12px; }
 #dashboard .system-controls button { font-size: 12px; }
 #dashboard .system-controls button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); }
-#dash-memory { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 1px; background: var(--line); }
-#dashboard .resource { display: grid; grid-template-rows: auto minmax(34px, auto) 52px auto; align-content: start; gap: 12px; min-width: 0; padding: 18px 20px; background: var(--surface); }
-#dashboard .resource-name { display: flex; align-items: center; gap: 8px; color: var(--muted); font: 600 11px/1.2 var(--sans); letter-spacing: .08em; text-transform: uppercase; }
+#dash-memory { display: flex; flex-direction: column; }
+#dashboard .resource { display: grid; grid-template-columns: 72px 150px minmax(0, 1fr) minmax(0, 240px); align-items: center; gap: 16px; min-width: 0; padding: 10px 20px; border-top: 1px solid var(--hair); background: var(--surface); }
+#dashboard .resource:first-child { border-top: 0; }
+#dashboard .resource-name { display: flex; align-items: center; gap: 8px; color: var(--ink); font: 600 13px/1.2 var(--sans); }
 #dashboard .resource-key { width: 8px; height: 8px; border-radius: 2px; background: var(--resource-color); flex: none; }
-#dashboard .resource-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; font: 600 24px/1.3 var(--mono); letter-spacing: -.02em; }
+#dashboard .resource-value { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px; font: 500 15px/1.3 var(--mono); }
 #dashboard .resource-unit { color: var(--muted); font: 400 12px var(--mono); white-space: nowrap; letter-spacing: 0; }
-#dashboard .resource-device { color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+#dashboard .resource-device { color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #dashboard .resource-plot { position: relative; min-width: 0; }
-#dashboard .resource-chart { width: 100%; height: 52px; display: block; overflow: visible; cursor: crosshair; }
+#dashboard .resource-chart { width: 100%; height: 34px; display: block; overflow: visible; cursor: crosshair; }
 #dashboard .resource-tip { position: absolute; bottom: calc(100% + 4px); z-index: 2; padding: 4px 8px; background: var(--ink); color: var(--bg); border-radius: 6px; font-size: 12px; width: max-content; max-width: 220px; pointer-events: none; }
 #dashboard .system-foot { border-top: 1px solid var(--line); flex-wrap: wrap; color: var(--muted); font-size: 12px; padding-top: 10px; padding-bottom: 10px; }
 #dashboard .system-card .system-note { margin: 0; padding: 0 20px 14px; font-size: 12px; color: var(--muted); }
@@ -62,7 +63,7 @@
 /* Recent requests */
 #dashboard .table-wrap { overflow-x: auto; margin: 8px -20px 0; }
 #dashboard .tbl { width: 100%; border-collapse: collapse; font-size: 13px; }
-#dashboard .tbl th { text-align: left; padding: 8px 20px; color: var(--muted); font: 600 11px/1.2 var(--sans); letter-spacing: .06em; text-transform: uppercase; border-bottom: 1px solid var(--line); white-space: nowrap; }
+#dashboard .tbl th { text-align: left; padding: 8px 20px; color: var(--muted); font: 600 12px/1.2 var(--sans); border-bottom: 1px solid var(--line); white-space: nowrap; }
 #dashboard .tbl td { padding: 10px 20px; border-bottom: 1px solid var(--hair); white-space: nowrap; max-width: 260px; overflow: hidden; text-overflow: ellipsis; }
 #dashboard .tbl tr:last-child td { border-bottom: 0; }
 #dashboard .tbl tbody tr:hover td { background: var(--hover); }
@@ -76,17 +77,17 @@
 @container (max-width: 1100px) {
   #dashboard .rates { grid-template-columns: 1fr 1fr; }
   #dashboard .facts { grid-column: 1 / -1; }
-  #dash-memory { grid-template-columns: repeat(6, minmax(0, 1fr)); }
-  #dashboard .resource { grid-column: span 2; }
-  #dashboard .resource:nth-child(n+4) { grid-column: span 3; }
+}
+@container (max-width: 860px) {
+  #dashboard .resource { grid-template-columns: 72px 130px minmax(0, 1fr); row-gap: 4px; }
+  #dashboard .resource-device { grid-column: 2 / -1; }
 }
 @container (max-width: 640px) {
   #dashboard { padding: 16px 12px 24px; }
   #dashboard .rates { grid-template-columns: 1fr; }
   #dashboard .card { padding: 14px; }
-  #dash-memory { grid-template-columns: 1fr 1fr; }
-  #dashboard .resource, #dashboard .resource:nth-child(n+4) { grid-column: auto; padding: 14px; }
-  #dashboard .resource:last-child { grid-column: 1 / -1; }
+  #dashboard .resource { grid-template-columns: 72px minmax(0, 1fr); gap: 6px 12px; padding: 12px 14px; }
+  #dashboard .resource-plot, #dashboard .resource-device { grid-column: 1 / -1; }
   #dashboard .system-head, #dashboard .system-foot { padding-left: 14px; padding-right: 14px; }
   #dashboard .system-card .system-note { padding-left: 14px; padding-right: 14px; }
   #dashboard .table-wrap { margin-inline: -14px; }

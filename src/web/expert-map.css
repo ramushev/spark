@@ -1,5 +1,5 @@
 .expert-view [hidden] { display: none !important; }
-.expert-view { --expert-off: #394b51; --expert-cache: #2f6b45; --expert-ram: #8276a8; --expert-active: #f5ca63; font-variant-numeric: tabular-nums; }
+.expert-view { --expert-off: #262b32; --expert-cache: #2c8c7c; --expert-ram: #7466ae; --expert-active: #f2c45a; font-variant-numeric: tabular-nums; }
 .expert-counts { display: grid; grid-template-columns: repeat(auto-fit, minmax(85px, 1fr)); gap: 8px; margin: 12px 0; }
 .expert-counts strong { display: block; color: var(--ink); font-size: 22px; font-weight: 500; }
 .expert-counts span { font-size: 11px; color: var(--muted); }

@@ -50,6 +50,7 @@ function chart(id, values, now, shown = 0, continuous = true) {
   const peak = Math.max(40, Number.isFinite(shown) ? shown : 0, ...data.map(p => Number.isFinite(p.value) ? p.value : 0));
   const max = STEPS.find(n => n >= peak * 1.15) || Math.ceil(peak * 1.15 / 10000) * 10000;
   const name = id === 'prefill-chart' ? 'Completed prompt averages' : 'Live decode throughput';
+  const color = id === 'prefill-chart' ? 'var(--sky)' : 'var(--accent)';
   svg.replaceChildren();
   svg.setAttribute('aria-label', `${name} over the last 60 seconds. Scale: 0 to ${max.toLocaleString()} tokens per second.`);
   const shape = (tag, attrs, text) => {
@@ -62,8 +63,12 @@ function chart(id, values, now, shown = 0, continuous = true) {
   shape('text', { x: 220, y: 8, fill: 'var(--muted)', 'font-size': 9, 'text-anchor': 'end' }, `${fmt(max)} tok/s`);
   let segment = [], lastAt = null, measured = false;
   const flush = () => {
-    if (segment.length === 1) shape('circle', { cx: segment[0][0], cy: segment[0][1], r: 1.8, fill: 'var(--accent)' });
-    else if (segment.length) shape('polyline', { points: segment.map(p => p.join(',')).join(' '), fill: 'none', stroke: 'var(--accent)', 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
+    if (segment.length === 1) shape('circle', { cx: segment[0][0], cy: segment[0][1], r: 1.8, fill: color });
+    else if (segment.length) {
+      const points = segment.map(p => p.join(',')).join(' ');
+      shape('polygon', { points: `${segment[0][0]},55 ${points} ${segment.at(-1)[0]},55`, fill: color, 'fill-opacity': .14, stroke: 'none' });
+      shape('polyline', { points, fill: 'none', stroke: color, 'stroke-width': 2, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
+    }
     segment = [];
   };
   for (const p of data) {
@@ -114,7 +119,7 @@ function sample(s, now, wall) {
 }
 // Hardware history is independent of inference/model state and keeps collecting in Chat and while paused.
 function systemMonitor() {
-  const definitions = [['CPU', 'var(--accent)'], ['GPU', '#8dbbd6'], ['RAM', '#b2a2d4'], ['VRAM', 'var(--num)'], ['SSD', '#94b6b0']];
+  const definitions = [['CPU', 'var(--accent)'], ['GPU', 'var(--sky)'], ['RAM', 'var(--violet)'], ['VRAM', 'var(--num)'], ['SSD', 'var(--sage)']];
   let history = [], frozen = null, range = 60000, anchor = 0, hover = null, connected = false, uptime = null;
   const percent = n => Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
   const shape = (parent, tag, attrs) => {
@@ -199,8 +204,11 @@ function systemMonitor() {
       r.trace.replaceChildren(); let segment = [], previous = null;
       const flush = () => {
         if (segment.length === 1) shape(r.trace, 'circle', { cx: segment[0][0], cy: segment[0][1], r: 1.8, fill: r.color });
-        else if (segment.length) shape(r.trace, 'polyline', { points: segment.map(p => p.join(',')).join(' '), fill: 'none', stroke: r.color,
-          'stroke-width': 1.6, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
+        else if (segment.length) {
+          const points = segment.map(p => p.join(',')).join(' ');
+          shape(r.trace, 'polygon', { points: `${segment[0][0]},31 ${points} ${segment.at(-1)[0]},31`, fill: r.color, 'fill-opacity': .12, stroke: 'none' });
+          shape(r.trace, 'polyline', { points, fill: 'none', stroke: r.color, 'stroke-width': 1.6, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
+        }
         segment = [];
       };
       for (const point of data) {
