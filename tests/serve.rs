@@ -1092,6 +1092,18 @@ fn serve_without_a_model() {
         s.contains("501") && b.contains("--slot-save-path"),
         "{s} {b}"
     );
+    // /api/unload: admin only; with nothing loaded there is nothing to free.
+    let unload = |key: &str| {
+        get(&format!(
+            "POST /api/unload HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {key}\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{{}}"
+        ))
+    };
+    assert!(unload("acme-0123456789abcdef").0.contains("403"));
+    let (s, b) = unload("root-0123456789abcdef");
+    assert!(
+        s.contains("409") && b.contains("no model is loaded"),
+        "{s} {b}"
+    );
     // /api/load with a path: admin only, a full path, and a file that starts with the GGUF magic.
     let load = |path: &std::path::Path, key: &str| {
         let body = serde_json::json!({"path": path}).to_string();

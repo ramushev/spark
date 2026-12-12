@@ -110,6 +110,13 @@ impl Nvml {
             gpu: u32,
             memory: u32,
         }
+        // nvmlMemory_t: device-wide bytes, all processes included.
+        #[repr(C)]
+        struct Memory {
+            total: u64,
+            free: u64,
+            used: u64,
+        }
         let mut values = Vec::new();
         // Signatures and utilization semantics: NVIDIA's NVML Device Queries / nvmlUtilization_t.
         unsafe {
@@ -143,6 +150,13 @@ impl Nvml {
             else {
                 return values;
             };
+            // Graphics memory without a GPU context: the reading Monitor shows while no model is loaded.
+            let memory = self
+                .lib
+                .get::<unsafe extern "C" fn(Device, *mut Memory) -> i32>(
+                    b"nvmlDeviceGetMemoryInfo\0",
+                )
+                .ok();
             let mut n = 0;
             if count(&mut n) != 0 {
                 return values;
@@ -159,7 +173,20 @@ impl Nvml {
                     continue;
                 }
                 label[95] = 0;
-                values.push(json!({"id": format!("nvidia:{i}"), "name": std::ffi::CStr::from_ptr(label.as_ptr()).to_string_lossy(), "utilization": u.gpu}));
+                let mut gpu = json!({"id": format!("nvidia:{i}"), "name": std::ffi::CStr::from_ptr(label.as_ptr()).to_string_lossy(), "utilization": u.gpu});
+                let mut m = Memory {
+                    total: 0,
+                    free: 0,
+                    used: 0,
+                };
+                if let Some(memory) = &memory
+                    && memory(d, &mut m) == 0
+                    && m.total > 0
+                    && m.used <= m.total
+                {
+                    (gpu["memory_used"], gpu["memory_total"]) = (m.used.into(), m.total.into());
+                }
+                values.push(gpu);
             }
         }
         values

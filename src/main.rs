@@ -4087,6 +4087,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 idle: host.auto_unload.map(Duration::from_secs),
                 asleep: Default::default(),
                 parked: Default::default(),
+                unload: Default::default(),
                 alias: host.alias,
                 slot_dir: host.slot_save_path,
             };
@@ -4160,12 +4161,17 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                     }
                     // `--auto-unload`: `serve_model` has freed the model. Its name stays in the model list, as a chat
                     // loads it again.
-                    Ok(Next::Idle) => {
-                        say!(
-                            "unloaded {} after {} s without a chat request",
-                            p.display(),
-                            s.idle.map_or(0, |d| d.as_secs())
-                        );
+                    // POST /api/unload frees it the same way, on request.
+                    Ok(n @ (Next::Idle | Next::Unload)) => {
+                        if matches!(n, Next::Unload) {
+                            say!("unloaded {} on request", p.display());
+                        } else {
+                            say!(
+                                "unloaded {} after {} s without a chat request",
+                                p.display(),
+                                s.idle.map_or(0, |d| d.as_secs())
+                            );
+                        }
                         s.sleep(p, engine.ctx);
                     }
                     Ok(_) => return Ok(()),
@@ -6208,6 +6214,8 @@ struct Serving {
     /// fails), and the chat request that waits for a load (answered once the model has loaded).
     asleep: std::sync::Mutex<Option<PathBuf>>,
     parked: std::sync::Mutex<Option<Queued>>,
+    /// POST /api/unload asked to free the model now; `serve` gives it up once the replies in progress have ended.
+    unload: std::sync::atomic::AtomicBool,
     /// `--slot-save-path`.
     slot_dir: Option<PathBuf>,
 }
@@ -6226,6 +6234,8 @@ enum Next {
     Load(PathBuf, TcpStream),
     /// `--auto-unload`: no chat request for that long. The caller frees the model.
     Idle,
+    /// POST /api/unload: the caller frees the model, as for `Idle`.
+    Unload,
     /// A chat request came for the model that `--auto-unload` freed, or named another model the server offers; it
     /// waits in `Serving::parked`.
     Wake(PathBuf),
@@ -6256,6 +6266,8 @@ impl Serving {
     /// Answers requests until one asks for a model to be loaded, or until the model is to be freed or loaded again
     /// for `--auto-unload`.
     fn serve(&self, mut l: Option<&mut Loaded>, e: &Engine) -> Next {
+        // An unload asked for before this model loaded (an /api/load came first) is not for this model.
+        self.unload.store(false, Relaxed);
         if l.is_some() {
             *self.asleep.lock().unwrap() = None;
         }
@@ -6306,6 +6318,9 @@ impl Serving {
             }
             if let Some((p, w)) = next {
                 return Next::Load(p, w);
+            }
+            if l.is_some() && self.unload.swap(false, Relaxed) {
+                return Next::Unload;
             }
         }
     }
@@ -6782,7 +6797,12 @@ impl Serving {
             );
             let mut open = true;
             loop {
-                while open && wake.is_none() && next.lock().unwrap().is_none() {
+                // After POST /api/unload new requests stay in the queue: a chat among them loads the model again.
+                while open
+                    && wake.is_none()
+                    && next.lock().unwrap().is_none()
+                    && !self.unload.load(Relaxed)
+                {
                     let parked = self.parked.lock().unwrap().take();
                     match parked.map_or_else(|| rx.try_recv(), Ok) {
                         // A chat request names another model: it waits while the replies in progress end.
@@ -6848,7 +6868,10 @@ impl Serving {
                     say!("stopped");
                     open = false;
                 }
-                if (!open || wake.is_some() || next.lock().unwrap().is_some())
+                if (!open
+                    || wake.is_some()
+                    || next.lock().unwrap().is_some()
+                    || self.unload.load(Relaxed))
                     && live.load(Relaxed) == 0
                 {
                     break;
@@ -7044,6 +7067,7 @@ impl Serving {
         match (next.into_inner().unwrap(), wake) {
             (Some((p, w)), _) => Next::Load(p, w),
             (None, Some(p)) => Next::Wake(p),
+            (None, None) if self.unload.swap(false, Relaxed) => Next::Unload,
             (None, None) if idle => Next::Idle,
             _ => Next::Stop,
         }
@@ -7629,6 +7653,27 @@ fn handle(
                 "200 OK",
                 json!({"dir": s.dir, "models": models, "options": options, "key_required": !who.name.is_empty()}),
             )
+        }
+        // Frees the loaded model (its VRAM and this process's memory), as `--auto-unload` does after a quiet spell: it
+        // stays in the model list and the next chat request loads it again. Answered at once; the stats say
+        // `unloaded` once the replies in progress have ended and the model is freed.
+        ("POST", "/api/unload") => {
+            if let Some(l) = l.as_ref() {
+                s.unload.store(true, Relaxed);
+                send(
+                    &mut w,
+                    "202 Accepted",
+                    json!({"status": "unloading", "model": l.name}),
+                )
+            } else if s.asleep.lock().unwrap().is_some() {
+                send(&mut w, "200 OK", json!({"status": "unloaded"}))
+            } else {
+                send(
+                    &mut w,
+                    "409 Conflict",
+                    json!({"error": {"message": "no model is loaded", "type": "invalid_request_error"}}),
+                )
+            }
         }
         // Answered once the model has loaded (or failed to).
         ("POST", "/api/load") => {

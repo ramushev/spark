@@ -694,6 +694,18 @@ test('System GPU and SSD use actual telemetry, and device/capacity changes break
   assert.equal(resources[1].children[1].textContent, '—'); assert.equal(resources[4].children[1].textContent, '—');
 });
 
+test('VRAM falls back to the driver reading when no model is loaded', () => {
+  const { root, dashboard, s } = dashboardEnv();
+  const vram = root.querySelector('#dash-memory').children[3];
+  delete s.vram; s.unloaded = true;
+  s.system = { gpus: [{ id: 'nvidia:0', name: 'GPU', utilization: 0, memory_used: 1.5 * 2 ** 30, memory_total: 16 * 2 ** 30 }] };
+  dashboard.update(s);
+  assert.equal(vram.children[1].textContent, '1.5 / 16.0 GiB');
+  s.vram = [12 * 2 ** 30, 16 * 2 ** 30]; s.unloaded = false;
+  dashboard.update(s);
+  assert.equal(vram.children[1].textContent, '12.0 / 16.0 GiB', 'the loaded model\'s reading comes first');
+});
+
 test('chat sidebar follows the selected conversation and ignores server-wide requests', () => {
   const html = fs.readFileSync(path.join(web, 'index.html'), 'utf8');
   const nodes = new Map(['sample', 'legend', 'ctxpct', 'reply-model', 'reply-runtime', 'model-scope', 'reply-sampler', 'lastat', 'dec', 'ttft', 'elapsed', 'lastinfo', 'reply-title'].map(id => [id, new Element('div')]));

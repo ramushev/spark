@@ -177,7 +177,8 @@ function systemMonitor() {
     return [load('CPU', y.cpu_pct, `${y.cpu || 'System CPU'}${y.threads ? ` · ${y.threads} threads` : ''}`, 'CPU', y.cpu || 'System CPU'),
       load('GPU', gpu?.utilization, `${matches.length === 1 ? 'Active' : 'Busiest monitored'} GPU: ${gpu?.name || 'unavailable'} · system-wide use`, `GPU:${gpu?.id}`, `${matches.length === 1 ? 'Active' : 'Busiest'} · ${gpu?.name || 'GPU'}`),
       memory('RAM', y.ram_used, y.ram_total, Number.isFinite(y.rss) && y.rss >= 0 ? ` · Spark ${gb(y.rss)} included in system use` : ''),
-      memory('VRAM', s?.vram?.[0], s?.vram?.[1]),
+      // With no model loaded (or after Unload) the model's own reading is gone; the driver's device-wide one stands in.
+      memory('VRAM', ...(s?.vram || [gpu?.memory_used, gpu?.memory_total])),
       load('SSD', y.ssd_pct, `SSD active time: ${y.ssd_device || 'unavailable'} · busiest monitored SSD`, `SSD:${y.ssd_device}`, `Busiest · ${y.ssd_device || 'SSD'}`)];
   }
   function inspect() {

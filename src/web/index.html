@@ -274,6 +274,7 @@ body:not(.view-chat) #chat, body:not(.view-chat) #form, body:not(.view-chat) #cs
 progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10px; }
 #local { margin-top: 6px; display: flex; flex-direction: column; gap: 3px; }
 #local > div { display: flex; align-items: center; gap: 12px; padding: 5px 8px; background: var(--bg); border: 1px solid var(--line); }
+#local .unloaded { margin: 0; white-space: nowrap; }
 #selftest { position: fixed; left: 0; bottom: 0; margin: 0; padding: 6px 10px; background: var(--surface); border: 1px solid var(--line); z-index: 9; }
 
 @media (max-width: 1100px) {
@@ -1482,7 +1483,9 @@ function tags(m) {
 // ponytail: an estimate from the file size against this computer's memory, not a measured run. Ask the server for a
 // real placement only if this proves misleading.
 function fit(bytes) {
-  const s = lastStats, v = s?.vram?.[1] || 0, r = s?.system?.ram_total || 0;
+  const s = lastStats, r = s?.system?.ram_total || 0;
+  // The loaded model's reading, else the driver's (no model loaded, or after Unload).
+  const v = s?.vram?.[1] || Math.max(0, ...(s?.system?.gpus || []).map(g => g?.memory_total || 0));
   if (!v && !r) return '';
   const gpu = v ? 'VRAM + ' : '';
   if (v && bytes * 1.1 <= v) return 'VRAM';
@@ -1580,11 +1583,21 @@ function showModels() {
   const select = $('runtime-target'), selected = select.value;
   select.replaceChildren(...known.map(m => opt(m.id, label(m))));
   if (known.some(m => m.id === selected)) select.value = selected;
+  // The loaded model can be unloaded to give its memory back; a freed model (Unload or --auto-unload) is still the
+  // server's model, and the next chat or Load brings it back.
+  const asleep = !!lastStats?.unloaded;
   $('local').replaceChildren(...known.map(m => {
-    const d = el('div', '', modelRow(m));
-    const b = el('button', m.loaded ? '' : 'primary', m.loaded ? ic('check') + 'Loaded' : 'Load'); b.type = 'button'; b.disabled = m.loaded;
+    const d = el('div', '', modelRow(m)), on = m.loaded && !asleep;
+    if (m.loaded && asleep) d.append(el('span', 'note unloaded', 'Unloaded'));
+    const b = el('button', on ? '' : 'primary', on ? ic('check') + 'Loaded' : 'Load'); b.type = 'button'; b.disabled = on;
     b.onclick = () => { load(m.id); };
     d.append(b);
+    if (on) {
+      const u = el('button', 'danger', 'Unload'); u.type = 'button';
+      u.title = 'Free the memory this model uses. The next chat loads it again.';
+      u.onclick = unload;
+      d.append(u);
+    }
     return d;
   }));
   if (!known.length) $('local').append(el('p', 'note', 'No models installed.'));
@@ -1661,6 +1674,15 @@ async function load(id, { mode, path } = {}) {
   $('model').sync();
   updateRuntime();
   models();
+  stats();
+}
+// Frees the model's VRAM and this process's memory; the server answers at once and the stats show when it is done.
+async function unload() {
+  if (loadingModel) return;
+  try {
+    await api('/api/unload', {});
+    status('Unloading model…');
+  } catch (e) { status(e.message, true); }
   stats();
 }
 $('model').onchange = () => $('model').value && load($('model').value);
@@ -1820,6 +1842,7 @@ async function stats() {
   statsTimer = setTimeout(stats, document.hidden ? 10000 : dashboardVisible ? 1000 : s?.busy || s?.loading ? 700 : 2500);
   const firstStats = !lastStats;
   lastStats = s;
+  if (s?.unloaded && statusText === 'Unloading model…') status('');
   const denied = showMonitorAccess(error);
   dashboard.update(s, dashboardVisible && !denied);
   if (firstStats) $('files').sync();

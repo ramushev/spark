@@ -320,7 +320,8 @@ other MCP clients use, and pass it with `--mcp <file>` (or `SPARK_MCP`; the defa
   the chat page, the model list, `/health` and the stats do not. The file stays in the page cache (`buff/cache`,
   which the system takes back when it needs the memory), so the load after an unload is faster than the first one.
   The saved conversation (prompt cache) goes with the model: the first request after a load prefills its whole
-  prompt.
+  prompt. To free the model on demand instead, choose **Unload** next to it in **Settings → Models**
+  (`POST /api/unload`, admin key only); it comes back the same way, with the next chat request or **Load**.
 - `--alias prism` (`serve`) is the model name in `/v1/models` and in the replies, whatever file is loaded (default: the
   file name), so clients set up for `prism` keep working when another model is loaded. Calibration and the expert
   profile stay per file.

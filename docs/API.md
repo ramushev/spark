@@ -77,6 +77,7 @@ are handy for scripts that monitor a server.
 | `GET /api/stats` | Live speed, memory and expert statistics shown on **Monitor**. |
 | `GET /api/logs`, `GET /api/logs/{id}` | The saved request log shown on **Logs**. Contains prompts and replies. |
 | `GET /api/models`, `POST /api/load` | List models and load one by name or full path. |
+| `POST /api/unload` | Free the loaded model now, as `--auto-unload` does when idle. Answers `202` at once; `/health` and `/api/stats` report `unloaded` once the replies in progress end. The next chat request loads it again. Admin key only. |
 | `POST /api/hf/files`, `POST /api/download`, `GET /api/download`, `POST /api/download/cancel` | Browse and download GGUF files from Hugging Face. |
 | `GET /api/mcp`, `POST /api/mcp/reload`, `POST /api/mcp/call` | Tools from the MCP servers in the owner's `mcp.json`. |
 
