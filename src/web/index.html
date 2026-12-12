@@ -255,13 +255,14 @@ dialog .settings-body { max-height: 74dvh; overflow-y: auto; }
 .settings-pane .settings-body { padding: 18px; }
 .settings-pane textarea { resize: vertical; }
 .settings-group + .settings-group { border-top: 1px solid var(--line); margin-top: 18px; padding-top: 16px; }
-.settings-group h3, .settings-group summary { margin: 0 0 8px; font-size: 13px; font-weight: 500; }
-.settings-group summary { cursor: pointer; color: var(--accent); }
+.settings-group h3 { margin: 0 0 8px; font-size: 13px; font-weight: 500; }
+.settings-group h4 { margin: 0 0 8px; font-size: 12px; font-weight: 500; color: var(--muted); }
 .settings-group .note:empty { display: none; }
 .settings-actions { flex-wrap: wrap; align-items: center; margin-top: 12px; }
 .settings-actions .note { flex-basis: 100%; margin-top: 0; }
+.mcp-path { font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
 #runtime-controls { min-width: 0; border: 0; padding: 0; margin: 0; }
-#gpu-runtime, #tool-limits { margin-top: 12px; }
+#gpu-runtime, #preset-save { margin-top: 14px; }
 #add-model .row { margin-top: 6px; }
 #settings-tools .row { flex-wrap: wrap; }
 #settings-tools .row > div { flex-basis: 150px; }
@@ -433,8 +434,8 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
           <div id="local"></div>
           <p class="note" id="dir"></p>
         </section>
-        <details class="settings-group" id="add-model" open>
-          <summary>Add model</summary>
+        <section class="settings-group" id="add-model" aria-labelledby="add-model-title">
+          <h3 id="add-model-title">Add model</h3>
           <label for="repo">Hugging Face repository</label>
           <div class="row">
             <input id="repo" placeholder="owner/repo or URL" autocomplete="off">
@@ -455,7 +456,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
           <div class="row settings-actions" id="load-file-with-edits" hidden>
             <button id="open-configured" type="button">Apply edits &amp; load file</button>
           </div>
-        </details>
+        </section>
         <section class="settings-group" aria-labelledby="runtime-title">
           <h3 id="runtime-title">Runtime settings</h3>
           <p class="note">Server-wide. Applies after reload.</p>
@@ -463,8 +464,8 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
             <div class="row">
               <div><label for="ectx">Context window (tokens)</label><input id="ectx" type="number" min="256" max="1048576" step="1" value="4096"></div>
             </div>
-            <details id="gpu-runtime" hidden>
-              <summary>Advanced runtime</summary>
+            <div id="gpu-runtime" role="group" aria-labelledby="gpu-runtime-title" hidden>
+              <h4 id="gpu-runtime-title">Advanced runtime</h4>
               <div class="row">
                 <div><label for="ekv">KV cache format</label><select id="ekv"><option value="f16">f16</option><option value="q8">q8</option><option value="q4">q4</option><option value="q2">q2</option></select></div>
                 <div><label for="ecache">Chat cache (MB)</label><input id="ecache" type="number" min="0" max="1048576" step="1"></div>
@@ -475,7 +476,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
                 <div><label for="emtp">MTP drafts</label><input id="emtp" type="number" min="0" max="8" step="1" placeholder="Auto"></div>
                 <div><label for="echunk">Prefill chunk (tokens)</label><input id="echunk" type="number" min="0" max="1048576" step="1" placeholder="Auto"></div>
               </div>
-            </details>
+            </div>
             <div id="runtime-target-row" hidden>
               <label for="runtime-target">Model to load</label>
               <select id="runtime-target"></select>
@@ -504,13 +505,13 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
             <button id="papply" type="button" data-ic="check">Apply</button>
             <button id="pdel" class="danger" type="button" data-ic="trash">Delete</button>
           </div>
-          <details class="settings-actions" id="preset-save">
-            <summary>Save a preset</summary>
+          <div id="preset-save">
+            <label for="pname">Save current settings as a preset</label>
             <div class="row">
-              <input id="pname" placeholder="Preset name" autocomplete="off" aria-label="Preset name">
+              <input id="pname" placeholder="Preset name" autocomplete="off">
               <button id="psave" type="button" data-ic="plus">Save</button>
             </div>
-          </details>
+          </div>
           <p class="note" id="preset-note" role="status"></p>
         </section>
         <section class="settings-group" aria-labelledby="reply-defaults-title">
@@ -523,8 +524,8 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
             <div><label for="default-effort">Reasoning effort</label><select id="default-effort"></select></div>
           </div>
         </section>
-        <details class="settings-group">
-          <summary>Advanced sampling</summary>
+        <section class="settings-group" aria-labelledby="sampling-title">
+          <h3 id="sampling-title">Advanced sampling</h3>
           <div class="row">
             <div><label for="temp">Temperature <output id="temp-o"></output></label><input id="temp" type="range" min="0" max="2" step="0.05" value="0.7"></div>
             <div><label for="topp">Top p <output id="topp-o"></output></label><input id="topp" type="range" min="0" max="1" step="0.01" value="0"></div>
@@ -534,7 +535,7 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
           <input id="seed" type="number" min="0" step="1" placeholder="Server default">
           <label for="stop">Stop strings</label>
           <textarea id="stop" rows="2" placeholder="One per line, up to 16"></textarea>
-        </details>
+        </section>
       </div>
     </section>
     <section id="settings-tools" class="settings-pane" hidden aria-labelledby="settings-tools-title">
@@ -546,23 +547,23 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
           <div id="mcplist"></div>
           <p class="note" id="mcpnote" role="status"></p>
           <div class="row settings-actions"><button id="mcpreload" type="button" data-ic="regen">Reload servers</button></div>
-          <details class="settings-actions" id="mcpconfig" hidden>
-            <summary>Server config</summary>
-            <p class="note" id="mcppath"></p>
-            <p class="note">Reload after editing the file.</p>
-          </details>
+        </section>
+        <section class="settings-group" id="mcpconfig" aria-labelledby="mcp-config-title" hidden>
+          <h3 id="mcp-config-title">Server config</h3>
+          <p class="note mcp-path" id="mcppath"></p>
+          <p class="note">Edit this file, then choose Reload servers.</p>
         </section>
         <section class="settings-group" aria-labelledby="tool-permissions-title">
           <h3 id="tool-permissions-title">Permissions</h3>
           <label class="permission"><input id="mcpauto" type="checkbox">Run tools without asking</label>
           <p class="note">Tools can access files and other apps.</p>
-          <details id="tool-limits">
-            <summary>Tool limits</summary>
-            <div class="row">
-              <div><label for="mcprounds">Rounds per reply</label><input id="mcprounds" type="number" min="1" max="50" step="1" value="8"></div>
-              <div><label for="mcpmax">Result limit (characters)</label><input id="mcpmax" type="number" min="1000" step="1000" value="16000"></div>
-            </div>
-          </details>
+        </section>
+        <section class="settings-group" id="tool-limits" aria-labelledby="tool-limits-title">
+          <h3 id="tool-limits-title">Tool limits</h3>
+          <div class="row">
+            <div><label for="mcprounds">Rounds per reply</label><input id="mcprounds" type="number" min="1" max="50" step="1" value="8"></div>
+            <div><label for="mcpmax">Result limit (characters)</label><input id="mcpmax" type="number" min="1000" step="1000" value="16000"></div>
+          </div>
         </section>
       </div>
     </section>
@@ -922,7 +923,6 @@ $('psave').onclick = () => {
   $('preset').sync();
   presetActions();
   $('pname').value = '';
-  $('preset-save').open = false;
   $('preset-note').textContent = 'Preset saved.';
 };
 $('pdel').onclick = () => {
@@ -1646,7 +1646,6 @@ async function load(id, { mode, path } = {}) {
   if (calibrate) { delete options.chunk; delete options.mtp; }
   for (const [field, key] of Object.entries(EO)) {
     if (!Object.hasOwn(options, key) || $(field).checkValidity()) continue;
-    if ($('gpu-runtime').contains($(field))) $('gpu-runtime').open = true;
     $(field).reportValidity();
     return;
   }
