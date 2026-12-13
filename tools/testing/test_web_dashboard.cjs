@@ -1003,6 +1003,41 @@ test('runtime edits apply only on request and calibration reuses pending setting
   assert.equal(nodes.get('eapply').disabled, true);
 });
 
+test('memory reserves: the note says what they leave Spark, and an edited RAM reserve is sent as ram_margin', async () => {
+  const { sandbox: s, nodes, html } = navigationEnv();
+  const submitted = [], G = 2 ** 30;
+  Object.assign(s, {
+    known: [{ id: 'one', loaded: true }], modelsGeneration: 0,
+    drop() {}, setv: (id, value) => { nodes.get(id).value = value; }, modelFilePath: () => '',
+    status() {}, api: async (route, body) => { submitted.push(JSON.parse(JSON.stringify(body))); },
+    gb: n => n >= 2 ** 30 ? (n / 2 ** 30).toFixed(1) + ' GB' : (n / 2 ** 20).toFixed(0) + ' MB',
+    lastStats: { system: { ram_total: 32 * G }, vram: [2 * G, 16 * G] },
+  });
+  for (const node of nodes.values()) {
+    node.dataset = {};
+    node.sync = () => {};
+    node.checkValidity = () => true;
+  }
+  vm.runInContext(html.slice(html.indexOf('// Keep runtime edits in this page'), html.indexOf('// Files loaded by path:')), s);
+  s.models = () => {};
+  const note = () => nodes.get('memory-note').textContent;
+  // --max-ram from the command line: the note names the cap.
+  s.showOpts({ ctx: 4096, kv: 'f16', gpu: true, calibrated: true, ram_margin: 512, max_ram: 16384, vram_margin: '1024' });
+  assert.equal(nodes.get('vram-reserve').hidden, false);
+  assert.equal(note(), 'Spark uses up to 16.0 GB of 32.0 GB RAM and 15.0 GB of 16.0 GB VRAM; the rest stays free for other programs.'
+    + ' RAM is capped by --max-ram; a reserve set here replaces the cap.');
+  // An edited reserve replaces the cap in the note at once, and is the only option sent.
+  const node = nodes.get('eram'); node.value = '8192'; node.events.input();
+  assert.equal(note(), 'Spark uses up to 24.0 GB of 32.0 GB RAM and 15.0 GB of 16.0 GB VRAM; the rest stays free for other programs.');
+  await s.load('one', { mode: 'apply' });
+  assert.deepEqual(submitted.pop(), { model: 'one', options: { ram_margin: 8192 } });
+  // CPU mode: no VRAM reserve, and the RAM reserve still applies.
+  s.showOpts({ ctx: 4096, kv: 'f16', gpu: false, ram_margin: 2048, max_ram: 0, vram_margin: '512' });
+  assert.equal(nodes.get('vram-reserve').hidden, true);
+  assert.equal(nodes.get('enote').textContent, 'CPU mode. Only context and RAM reserve apply.');
+  assert.equal(note(), 'Spark uses up to 30.0 GB of 32.0 GB RAM; the rest stays free for other programs.');
+});
+
 test('Monitor shows telemetry and Logs has the request list', () => {
   const { sandbox: s, nodes, html, aborts } = navigationEnv();
   const rail = html.slice(html.indexOf('<nav id="rail"'), html.indexOf('</nav>', html.indexOf('<nav id="rail"')));

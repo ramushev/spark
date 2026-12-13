@@ -1486,18 +1486,6 @@ function tags(m) {
   if (m.image != null) t.push(`<i>${m.image ? 'Text + image' : 'Text'}</i>`);
   return t.join('');
 }
-// This computer's RAM and VRAM in bytes: the loaded model's VRAM reading, else the driver's (no model loaded, or
-// after Unload). 0 when unknown.
-function memTotals() {
-  const s = lastStats;
-  return { r: s?.system?.ram_total || 0, v: s?.vram?.[1] || Math.max(0, ...(s?.system?.gpus || []).map(g => g?.memory_total || 0)) };
-}
-// What Spark may use after the reserves: `ram_margin` and `vram_margin` in MB (`max_ram` > 0 replaces the RAM
-// reserve with a cap). A per-device VRAM reserve such as "512,256" counts as none here.
-function memRoom(o, { r, v }) {
-  const mb = 2 ** 20, ram = o?.max_ram > 0 ? Math.min(r, o.max_ram * mb) : r - (Number(o?.ram_margin) || 0) * mb;
-  return { ram: Math.max(0, ram), vram: Math.max(0, v - (Number(o?.vram_margin) || 0) * mb) };
-}
 // Where the weights would sit: VRAM alone, spilling to RAM, or also streaming from SSD (no VRAM: RAM, RAM + SSD).
 // ponytail: an estimate from the file size against this computer's memory less the reserves, not a measured run. Ask
 // the server for a real placement only if this proves misleading.
@@ -1572,6 +1560,18 @@ function memoryNote() {
     if (ram.max_ram > 0) text += ' RAM is capped by --max-ram; a reserve set here replaces the cap.';
   }
   if ($('memory-note').textContent !== text) $('memory-note').textContent = text;
+}
+// This computer's RAM and VRAM in bytes, for the note above and `fit`: the loaded model's VRAM reading, else the
+// driver's (no model loaded, or after Unload). 0 when unknown.
+function memTotals() {
+  const s = lastStats;
+  return { r: s?.system?.ram_total || 0, v: s?.vram?.[1] || Math.max(0, ...(s?.system?.gpus || []).map(g => g?.memory_total || 0)) };
+}
+// What Spark may use after the reserves: `ram_margin` and `vram_margin` in MB (`max_ram` > 0 replaces the RAM
+// reserve with a cap). A per-device VRAM reserve such as "512,256" counts as none here.
+function memRoom(o, { r, v }) {
+  const mb = 2 ** 20, ram = o?.max_ram > 0 ? Math.min(r, o.max_ram * mb) : r - (Number(o?.ram_margin) || 0) * mb;
+  return { ram: Math.max(0, ram), vram: Math.max(0, v - (Number(o?.vram_margin) || 0) * mb) };
 }
 
 function showOpts(options) {
