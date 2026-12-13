@@ -381,10 +381,8 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
       <section class="card kpi facts"><h2>Session</h2><dl id="dash-facts"></dl></section>
     </div>
     <section id="dash-system-card" class="card system-card" aria-labelledby="dash-system-title">
-      <div class="system-head"><div class="system-title"><h2 id="dash-system-title">System</h2><span id="dash-system-state">Waiting</span></div><div class="system-controls"><div role="group" aria-label="System history range"><button type="button" id="dash-system-60" aria-pressed="true">60 s</button><button type="button" id="dash-system-300" aria-pressed="false">5 min</button></div><button type="button" id="dash-system-pause" aria-pressed="false">Pause</button></div></div>
-      <div id="dash-memory"></div>
-      <div class="system-foot"><span id="dash-system-range">Last 60 seconds</span><span>Load · 0–100%</span></div>
-      <p class="system-note" id="dash-system-note">CPU / GPU / SSD: utilization · RAM / VRAM: used / total</p>
+      <div class="system-head"><div class="system-title"><h2 id="dash-system-title">System</h2><span id="dash-system-state" data-state="offline">Waiting</span></div><div class="system-controls"><div role="group" aria-label="System history range"><button type="button" id="dash-system-60" aria-pressed="true">1 min</button><button type="button" id="dash-system-300" aria-pressed="false">5 min</button></div><button type="button" id="dash-system-pause" class="system-pause" aria-pressed="false" aria-label="Pause system history" title="Pause"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5v14M15 5v14"/></svg></button></div></div>
+      <div id="dash-resources" class="resources"></div>
     </section>
   </div>
   <section class="card" id="dash-expert-card"><div class="map-head"><h2>Expert activity</h2><span>Live · layer / expert</span></div><div id="dash-experts"></div></section>

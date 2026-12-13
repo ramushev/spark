@@ -122,28 +122,35 @@ function sample(s, now, wall) {
 }
 // Hardware history is independent of inference/model state and keeps collecting in Chat and while paused.
 function systemMonitor() {
-  const definitions = [['CPU', 'var(--accent)'], ['GPU', 'var(--sky)'], ['RAM', 'var(--violet)'], ['VRAM', 'var(--num)'], ['SSD', 'var(--sage)']];
+  // One tile per resource: name and kind, reading, device, trace, and the range's average and peak.
+  const definitions = [['CPU', 'var(--accent)', 'load'], ['GPU', 'var(--sky)', 'load'], ['RAM', 'var(--violet)', 'used'], ['VRAM', 'var(--num)', 'used'], ['SSD', 'var(--sage)', 'active']];
   let history = [], frozen = null, range = 60000, anchor = 0, hover = null, connected = false, uptime = null;
   const percent = n => Number.isFinite(n) && n >= 0 && n <= 100 ? n : null;
+  const H = 56, level = value => +(H - 1 - value * (H - 2) / 100).toFixed(2);
   const shape = (parent, tag, attrs) => {
     const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
     for (const [key, value] of Object.entries(attrs)) e.setAttribute(key, value);
     parent.append(e); return e;
   };
-  const rows = definitions.map(([name, color], index) => {
-    const row = document.createElement('div'); row.className = 'resource'; row.style.setProperty('--resource-color', color);
-    const label = document.createElement('span'); label.className = 'resource-name';
-    const key = document.createElement('i'); key.className = 'resource-key'; key.setAttribute('aria-hidden', 'true');
-    label.append(key, document.createTextNode(name));
-    const reading = document.createElement('span'), number = document.createElement('span'), unit = document.createElement('span');
-    reading.className = 'resource-value'; unit.className = 'resource-unit'; number.textContent = '—'; reading.append(number, unit);
-    const wrap = document.createElement('div'); wrap.className = 'resource-plot';
-    const svg = shape(wrap, 'svg', { class: 'resource-chart', viewBox: '0 0 220 32', preserveAspectRatio: 'none', role: 'img', tabindex: 0,
+  const element = (parent, tag, className, text) => {
+    const e = document.createElement(tag); if (className) e.className = className;
+    if (text != null) e.textContent = text;
+    parent.append(e); return e;
+  };
+  const rows = definitions.map(([name, color, kind], index) => {
+    const row = element($('resources'), 'div', 'resource'); row.style.setProperty('--resource-color', color);
+    const head = element(row, 'div', 'resource-head');
+    element(head, 'span', 'resource-name', name); element(head, 'span', 'resource-kind', kind);
+    const reading = element(row, 'div', 'resource-value'), number = element(reading, 'span', '', '—'), unit = element(reading, 'span', 'resource-unit');
+    const device = element(row, 'div', 'resource-device');
+    const wrap = element(row, 'div', 'resource-plot');
+    const svg = shape(wrap, 'svg', { class: 'resource-chart', viewBox: `0 0 220 ${H}`, preserveAspectRatio: 'none', role: 'img', tabindex: 0,
       'aria-label': `${name} load, no measurements yet. Use arrow keys to inspect history.` });
-    shape(svg, 'path', { d: 'M0 1H220M0 16H220M0 31H220', fill: 'none', stroke: 'var(--line)', 'stroke-width': .5 });
-    const trace = shape(svg, 'g', {}), cursor = shape(svg, 'g', {}), tip = document.createElement('span');
-    const device = document.createElement('span'); device.className = 'resource-device';
-    tip.className = 'resource-tip'; tip.hidden = true; wrap.append(tip); row.append(label, reading, wrap, device); $('memory').append(row);
+    shape(svg, 'path', { d: `M0 ${H - .5}H220`, fill: 'none', stroke: 'var(--line)', 'vector-effect': 'non-scaling-stroke' });
+    const trace = shape(svg, 'g', {}), cursor = shape(svg, 'g', {}), tip = element(wrap, 'span', 'resource-tip');
+    tip.hidden = true;
+    const stats = element(row, 'div', 'resource-stats'), avgLabel = element(stats, 'span', '', 'avg '), peakLabel = element(stats, 'span', '', 'peak ');
+    const avg = element(avgLabel, 'b', '', '—'), peak = element(peakLabel, 'b', '', '—');
     svg.addEventListener('pointermove', e => {
       const rect = svg.getBoundingClientRect();
       if (!rect.width) return;
@@ -159,26 +166,32 @@ function systemMonitor() {
         : Math.max(anchor - range, Math.min(anchor, (hover ?? anchor) + (e.key === 'ArrowLeft' ? -1000 : 1000)));
       inspect(); svg.setAttribute('aria-label', `${name}: ${tip.textContent}. Use arrow keys to inspect history.`);
     });
-    return { name, color, row, number, unit, svg, trace, cursor, tip, device, index };
+    return { name, color, row, number, unit, svg, trace, cursor, tip, device, avg, peak, index };
   });
+  // Device names lose vendor marks and core counts so the tile line fits; the tile's title keeps the full name.
+  const cpuName = n => n.replace(/\((R|TM)\)/gi, '').replace(/\s+CPU\s+@.*$/i, '').replace(/\s+\d+-Core Processor$/i, '').replace(/\s+/g, ' ').trim();
+  const gpuName = n => n.replace(/^NVIDIA\s+(GeForce\s+)?/i, '').replace(/^AMD\s+(Radeon\s+)?/i, 'Radeon ').trim();
   function readings(s) {
     const y = s?.system || {};
     const unknown = name => ({ value: null, text: '—', unit: '', title: `${name} telemetry unavailable`, key: name });
     const load = (name, value, title, key = name, device = '') => percent(value) == null ? unknown(name)
       : { value, text: Math.round(value).toString(), unit: '%', title, key, device };
-    const memory = (name, used, total, extra = '') => !Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0 || used > total ? unknown(name)
-      : { value: 100 * used / total, text: (used / 2 ** 30).toFixed(1), unit: ` / ${(total / 2 ** 30).toFixed(1)} GiB`,
+    const memory = (name, used, total, extra = '', device = '') => !Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0 || used > total ? unknown(name)
+      : { value: 100 * used / total, text: (used / 2 ** 30).toFixed(1), unit: `/ ${(total / 2 ** 30).toFixed(1)} GiB`,
         title: `${name}: ${gb(used)} / ${gb(total)} (${(100 * used / total).toFixed(1)}% used)${extra}`, key: `${name}:${total}`,
-        device: `${gb(total)} ${name === 'RAM' ? 'system' : 'graphics'} memory` };
+        device: device || `${name === 'RAM' ? 'System' : 'Graphics'} memory` };
     const gpus = (Array.isArray(y.gpus) ? y.gpus : []).filter(g => g && percent(g.utilization) != null);
     // Prefer the active device when its name identifies it uniquely; otherwise explicitly report the busiest monitored GPU.
     const matches = gpus.filter(g => g.name === s?.device);
     const gpu = matches.length === 1 ? matches[0] : gpus.reduce((best, g) => !best || g.utilization > best.utilization ? g : best, null);
-    return [load('CPU', y.cpu_pct, `${y.cpu || 'System CPU'}${y.threads ? ` · ${y.threads} threads` : ''}`, 'CPU', y.cpu || 'System CPU'),
-      load('GPU', gpu?.utilization, `${matches.length === 1 ? 'Active' : 'Busiest monitored'} GPU: ${gpu?.name || 'unavailable'} · system-wide use`, `GPU:${gpu?.id}`, `${matches.length === 1 ? 'Active' : 'Busiest'} · ${gpu?.name || 'GPU'}`),
-      memory('RAM', y.ram_used, y.ram_total, Number.isFinite(y.rss) && y.rss >= 0 ? ` · Spark ${gb(y.rss)} included in system use` : ''),
+    const rss = Number.isFinite(y.rss) && y.rss >= 0 ? y.rss : null;
+    return [load('CPU', y.cpu_pct, `${y.cpu || 'System CPU'}${y.threads ? ` · ${y.threads} threads` : ''}`, 'CPU',
+        `${y.cpu ? cpuName(y.cpu) : 'System CPU'}${y.threads ? ` · ${y.threads} threads` : ''}`),
+      load('GPU', gpu?.utilization, `${matches.length === 1 ? 'Active' : 'Busiest monitored'} GPU: ${gpu?.name || 'unavailable'} · system-wide use`, `GPU:${gpu?.id}`,
+        `${matches.length === 1 ? '' : 'Busiest · '}${gpu?.name ? gpuName(gpu.name) : 'GPU'}`),
+      memory('RAM', y.ram_used, y.ram_total, rss != null ? ` · Spark ${gb(rss)} included in system use` : '', rss != null ? `Spark ${gb(rss)}` : ''),
       // With no model loaded (or after Unload) the model's own reading is gone; the driver's device-wide one stands in.
-      memory('VRAM', ...(s?.vram || [gpu?.memory_used, gpu?.memory_total])),
+      memory('VRAM', ...(s?.vram || [gpu?.memory_used, gpu?.memory_total]), ' · all processes on the device', 'All processes on the device'),
       load('SSD', y.ssd_pct, `SSD active time: ${y.ssd_device || 'unavailable'} · busiest monitored SSD`, `SSD:${y.ssd_device}`, `Busiest · ${y.ssd_device || 'SSD'}`)];
   }
   function inspect() {
@@ -190,8 +203,8 @@ function systemMonitor() {
       if (hover == null) return;
       const point = nearest && Math.abs(nearest.at - hover) <= GAP_MS / 2 ? nearest : null, reading = point?.values[r.index];
       const x = 220 * (1 - (anchor - (point?.at ?? hover)) / range);
-      shape(r.cursor, 'line', { x1: x, x2: x, y1: 0, y2: 32, stroke: 'var(--muted)', 'stroke-dasharray': '2 2', 'vector-effect': 'non-scaling-stroke' });
-      if (reading?.value != null) shape(r.cursor, 'circle', { cx: x, cy: 31 - reading.value * .3, r: 2, fill: r.color });
+      shape(r.cursor, 'line', { x1: x, x2: x, y1: 0, y2: H, stroke: 'var(--muted)', 'stroke-dasharray': '2 2', 'vector-effect': 'non-scaling-stroke' });
+      if (reading?.value != null) shape(r.cursor, 'circle', { cx: x, cy: level(reading.value), r: 2, fill: r.color });
       r.tip.textContent = point ? `${new Date(point.at).toLocaleTimeString()} · ${reading.value == null ? 'Unavailable' : reading.value.toFixed(1) + '%'}` : 'No sample';
       r.tip.style.left = '0';
     });
@@ -203,15 +216,16 @@ function systemMonitor() {
     rows.forEach(r => {
       const reading = current?.values[r.index], valid = reading?.value != null;
       r.number.textContent = valid ? reading.text : '—'; r.unit.textContent = valid ? reading.unit : '';
+      r.row.toggleAttribute('data-empty', !valid);
       r.row.title = reading?.title || `${r.name} telemetry unavailable`;
       r.device.textContent = valid ? reading.device : 'Telemetry unavailable';
-      r.trace.replaceChildren(); let segment = [], previous = null;
+      r.trace.replaceChildren(); let segment = [], previous = null, sum = 0, count = 0, top = null;
       const flush = () => {
         if (segment.length === 1) shape(r.trace, 'circle', { cx: segment[0][0], cy: segment[0][1], r: 1.8, fill: r.color });
         else if (segment.length) {
           const points = segment.map(p => p.join(',')).join(' ');
-          shape(r.trace, 'polygon', { points: `${segment[0][0]},31 ${points} ${segment.at(-1)[0]},31`, fill: r.color, 'fill-opacity': .12, stroke: 'none' });
-          shape(r.trace, 'polyline', { points, fill: 'none', stroke: r.color, 'stroke-width': 1.6, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
+          shape(r.trace, 'polygon', { points: `${segment[0][0]},${H} ${points} ${segment.at(-1)[0]},${H}`, fill: r.color, 'fill-opacity': .14, stroke: 'none' });
+          shape(r.trace, 'polyline', { points, fill: 'none', stroke: r.color, 'stroke-width': 1.75, 'vector-effect': 'non-scaling-stroke', 'stroke-linejoin': 'round' });
         }
         segment = [];
       };
@@ -219,16 +233,19 @@ function systemMonitor() {
         const value = point.values[r.index];
         if (value.value == null) { flush(); previous = null; continue; }
         if (previous && (point.at - previous.at > GAP_MS || value.key !== previous.key)) flush();
-        segment.push([+(220 * (1 - (anchor - point.at) / range)).toFixed(2), +(31 - value.value * .3).toFixed(2)]);
+        segment.push([+(220 * (1 - (anchor - point.at) / range)).toFixed(2), level(value.value)]);
         previous = { at: point.at, key: value.key };
+        sum += value.value; count++; top = Math.max(top ?? 0, value.value);
       }
       flush();
+      // Range statistics are percentages for every resource: load, active time, or share of memory used.
+      r.avg.textContent = count ? Math.round(sum / count) + '%' : '—';
+      r.peak.textContent = count ? Math.round(top) + '%' : '—';
       r.svg.setAttribute('aria-label', `${r.name} load over the last ${range / 1000} seconds. Scale: 0 to 100 percent. ${valid ? reading.title : 'Telemetry unavailable'}. Use arrow keys to inspect history.`);
     });
-    $('system-state').textContent = frozen ? connected ? 'Paused' : 'Paused · offline' : connected ? current ? 'Live' : 'Waiting' : 'Offline';
+    const span = range === 60000 ? 'last minute' : 'last 5 minutes';
+    $('system-state').textContent = frozen ? connected ? `Paused · ${span}` : 'Paused · offline' : connected ? current ? `Live · ${span}` : 'Waiting' : 'Offline';
     $('system-state').setAttribute('data-state', frozen ? 'paused' : connected && current ? 'live' : 'offline');
-    $('system-range').textContent = range === 60000 ? 'Last 60 seconds' : 'Last 5 minutes';
-    $('system-note').textContent = 'CPU / GPU / SSD: utilization · RAM / VRAM: used / total · hover for details';
     inspect();
   }
   for (const seconds of [60, 300]) $('system-' + seconds).addEventListener('click', () => {
@@ -236,9 +253,13 @@ function systemMonitor() {
     for (const n of [60, 300]) $('system-' + n).setAttribute('aria-pressed', String(n === seconds));
     draw();
   });
+  // The button keeps one name and reports paused through aria-pressed; the icon and tooltip show the next action.
   $('system-pause').addEventListener('click', () => {
     frozen = frozen ? null : { at: Date.now(), history: history.slice() }; hover = null;
-    $('system-pause').textContent = frozen ? 'Resume' : 'Pause'; $('system-pause').setAttribute('aria-pressed', String(!!frozen)); draw();
+    const button = $('system-pause');
+    button.setAttribute('aria-pressed', String(!!frozen)); button.title = frozen ? 'Resume' : 'Pause';
+    button.querySelector('path').setAttribute('d', frozen ? 'M8 5v14l11-7z' : 'M9 5v14M15 5v14');
+    draw();
   });
   draw();
   return { update(s, visible, observed) {
