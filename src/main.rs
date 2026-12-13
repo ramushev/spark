@@ -73,8 +73,8 @@ struct Engine {
     /// Prefill chunk in tokens (GPU; 0 = token by token) [default: calibrated, else 4096].
     #[arg(long)]
     chunk: Option<usize>,
-    /// VRAM left free after placing expert layers, in MB. One value applies to every device; `512,256` gives one
-    /// per device in `--device` order, and `0:512,1:256` gives one per GPU index.
+    /// VRAM left free after placing expert layers, in MB (Settings: VRAM reserve). One value applies to every device;
+    /// `512,256` gives one per device in `--device` order, and `0:512,1:256` gives one per GPU index.
     #[arg(long, default_value = "512", value_delimiter = ',')]
     vram_margin: Vec<String>,
     /// Speculative decoding with the model's MTP draft head, N drafts per step (GPU; greedy output unchanged, sampling keeps its distribution)
@@ -168,8 +168,10 @@ struct Engine {
     /// it whose name has "PLE" in it (`SPARK_PLE`).
     #[arg(long)]
     ple: Option<PathBuf>,
-    /// Host RAM left free for the OS, in MB. The cap is `total RAM - margin` and bounds memory the process owns
-    /// (baked tensors, LoRA factors, `--cache-ram`); the mmapped model is evictable page cache and is not counted.
+    /// Host RAM left free for the system and other programs, in MB (Settings: RAM reserve). The cap is
+    /// `total RAM - margin`: it bounds memory the process owns (baked tensors, LoRA factors, `--cache-ram`), the model
+    /// file is read into RAM ahead of use only when it leaves this much free (at least 4 GB), and on Windows the model
+    /// file pages the process holds (its working set) stay under the cap.
     #[arg(long, default_value_t = 512)]
     ram_margin: usize,
     /// Absolute host RAM cap in MB; overrides `--ram-margin`. 0 uses the margin.
@@ -621,7 +623,15 @@ impl Engine {
         {
             set_kv_env_for(&self.kv, self.k.as_deref(), self.v.as_deref())?;
         }
+        self.own_vram_margin()?;
+        let _ = self.ram_limits();
         Ok(())
+    }
+
+    /// `--ram-margin` and `--max-ram` for the models loaded from now on: the preload decision reads them, and on
+    /// Windows they cap the working set (`memory::set_limits`). Before the model file opens.
+    fn ram_limits(&self) -> bool {
+        memory::set_limits((self.ram_margin as u64) << 20, (self.max_ram as u64) << 20)
     }
 
     /// DeepSeek's rayon pool: `--threads`, else one thread a physical core. The CPU computes the experts VRAM
@@ -634,24 +644,25 @@ impl Engine {
         }
     }
 
-    /// `--vram-margin` for Inkling 2, whose forward keeps its own VRAM state outside the `dev` budget: the weights
-    /// leave that much of every device free and the expert pool leaves what the K/V growth to the context still needs.
-    /// Before the model opens the GPUs, so the weight budget is computed with it. The other model families never call
-    /// this and keep the budget their fraction of free VRAM gives.
-    fn inkling_margin(&self) -> anyhow::Result<()> {
+    /// `--vram-margin` for the models of their own forward (`config::OWN_ARCHS`), whose GPU weights go through the
+    /// `dev` budget: the weights leave that much of every device free beyond the budget their fraction of free VRAM
+    /// gives, and Inkling 2's expert pool and GigaChat 4's K/V also leave it free. Before the model opens the GPUs, so
+    /// the weight budget is computed with it; `ds_env` calls it for every command.
+    fn own_vram_margin(&self) -> anyhow::Result<()> {
         let mb = vram_margins(&self.vram_margin, &self.device)?;
         spark::deepseek::mat::dev_set_margin_mb(&mb);
         Ok(())
     }
 
-    /// The per-device `--vram-margin` (MB) a model of its own forward gets: Some for Inkling 2 and GigaChat 4, None for the others.
+    /// The per-device `--vram-margin` (MB) a model of its own forward gets: Some for the `config::OWN_ARCHS`, None for
+    /// the main engine's, which places its weights with the margin itself.
     fn own_margin(&self, g: &Gguf) -> anyhow::Result<Option<Vec<usize>>> {
-        let ink = g
+        let own = g
             .get("general.architecture")
             .ok()
             .and_then(|v| v.as_str())
-            .is_some_and(|a| spark::inkling2::is_arch(a) || a == spark::gigachat4::ARCH);
-        Ok(ink
+            .is_some_and(|a| spark::config::OWN_ARCHS.contains(&a));
+        Ok(own
             .then(|| vram_margins(&self.vram_margin, &self.device))
             .transpose()?)
     }
@@ -712,8 +723,9 @@ impl Engine {
     fn ram_cap(&self) -> Option<u64> {
         memory::ram_cap((self.ram_margin as u64) << 20, (self.max_ram as u64) << 20)
     }
-    /// A copy with the load options of an `/api/load` body applied (`ctx`, `kv`, `cache_ram`, `vram_margin`, `mtp`,
-    /// `chunk`); a field that is absent or null keeps its value.
+    /// A copy with the load options of an `/api/load` body applied (`ctx`, `kv`, `cache_ram`, `vram_margin`,
+    /// `ram_margin`, `max_ram`, `mtp`, `chunk`); a field that is absent or null keeps its value. A `ram_margin` without
+    /// `max_ram` also clears the `--max-ram` cap, which would otherwise override the reserve the page set.
     fn with(&self, v: &serde_json::Value) -> anyhow::Result<Engine> {
         let num = |k: &str, lo: u64, hi: u64| -> anyhow::Result<Option<usize>> {
             if v[k].is_null() {
@@ -735,6 +747,13 @@ impl Engine {
         if let Some(n) = num("vram_margin", 0, 1 << 20)? {
             e.vram_margin = vec![n.to_string()];
         }
+        if let Some(n) = num("ram_margin", 0, 1 << 24)? {
+            e.ram_margin = n;
+            e.max_ram = 0;
+        }
+        if let Some(n) = num("max_ram", 0, 1 << 24)? {
+            e.max_ram = n;
+        }
         if let Some(n) = num("mtp", 0, 8)? {
             e.mtp = Some(n);
         }
@@ -752,6 +771,8 @@ impl Engine {
     }
 
     fn runner<'a>(&mut self, m: &'a Model<'a>, model: &Path) -> anyhow::Result<Runner<'a>> {
+        // For the commands that load without `ds_env` (`bench` of the main engine); a second call changes nothing.
+        let _ = self.ram_limits();
         if let Some(cap) = self.ram_cap() {
             let used = m.ram_estimate() as u64;
             anyhow::ensure!(
@@ -2453,7 +2474,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 .and_then(|v| v.as_str())
                 .is_some_and(spark::inkling2::is_arch)
             {
-                engine.inkling_margin()?;
+                engine.own_vram_margin()?;
                 let prompt = if prompt == "-" {
                     let mut s = String::new();
                     std::io::stdin().read_to_string(&mut s)?;
@@ -2606,7 +2627,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             {
                 spark::inkling2::chat::gpu_defaults();
                 engine.ds_env()?;
-                engine.inkling_margin()?;
+                engine.own_vram_margin()?;
                 Some(spark::inkling2::forward::Inkling2Model::new_with_ctx(
                     &g, n,
                 )?)
@@ -3292,7 +3313,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 .and_then(|v| v.as_str())
                 .is_some_and(spark::inkling2::is_arch)
             {
-                engine.inkling_margin()?;
+                engine.own_vram_margin()?;
                 let max_ctx = 0;
                 let mmproj = engine.mmproj_for(&model);
                 let opts = spark::inkling2::chat::Inkling2Opts {
@@ -4574,7 +4595,7 @@ fn bench_inkling2(
     // The same defaults `chat`, `generate` and `serve` set: without them the plain weights spread over both cards,
     // `Device::new` refuses the second one and the whole benchmark runs the host path (about a fifth of the speed).
     spark::inkling2::chat::gpu_defaults();
-    engine.inkling_margin()?;
+    engine.own_vram_margin()?;
     let tok = Tokenizer::from_gguf(g)?;
     let max_ctx = engine
         .ctx
@@ -7208,6 +7229,21 @@ fn serve_model(
         st.ctx = engine.ctx;
         st.ram_cap = engine.ram_cap();
     }
+    // Before the model file opens: the reserve decides whether it is read into RAM ahead of use.
+    let ws = engine.ram_limits();
+    if let Some(cap) = engine.ram_cap() {
+        let why = if engine.max_ram > 0 {
+            "--max-ram".to_string()
+        } else {
+            format!("total RAM less the {} MB reserve", engine.ram_margin)
+        };
+        let ws = if ws {
+            ", the model's pages in RAM included"
+        } else {
+            ""
+        };
+        say!("RAM cap {} MB ({why}{ws})", cap >> 20);
+    }
     engine.own_calib(model);
     let g = Gguf::open(model)?;
     engine.own_warn(&g);
@@ -7644,7 +7680,8 @@ fn handle(
             let asleep = s.asleep.lock().unwrap().clone();
             let models: Vec<_> = s.models().into_iter().map(|(id, p, n)| json!({"id": id, "bytes": n, "image": e.mmproj_for(&p).is_some(), "loaded": l.as_ref().is_some_and(|l| l.path == p) || asleep.as_ref() == Some(&p)})).collect();
             // The values in effect: with a model loaded, `chunk` and `mtp` include its calibration.
-            let options = json!({"ctx": e.ctx, "kv": e.kv, "cache_ram": e.cache_ram, "vram_margin": e.vram_margin.join(","), "mtp": e.mtp, "chunk": e.chunk,
+            let options = json!({"ctx": e.ctx, "kv": e.kv, "cache_ram": e.cache_ram, "vram_margin": e.vram_margin.join(","),
+                "ram_margin": e.ram_margin, "max_ram": e.max_ram, "mtp": e.mtp, "chunk": e.chunk,
                 "gpu": e.gpu, "ctx_train": s.stats.lock().unwrap().ctx_train,
                 // false: a GPU model with no calibration file (the page offers to calibrate it).
                 "calibrated": l.as_ref().filter(|l| e.gpu && !matches!(l.r, Runner::Own(_))).map(|l| calibration_path(&l.path, &s.stats.lock().unwrap().backend, &e.device).exists())});
@@ -9017,9 +9054,32 @@ mod flag_tests {
             serde_json::json!({"ctx": "big"}),
             serde_json::json!({"kv": "q1"}),
             serde_json::json!({"mtp": -1}),
+            serde_json::json!({"ram_margin": -1}),
+            serde_json::json!({"ram_margin": "8 GB"}),
+            serde_json::json!({"max_ram": 1.5}),
         ] {
             assert!(e.with(&bad).is_err(), "{bad}");
         }
+    }
+
+    /// The page's RAM reserve replaces a `--max-ram` cap (which would override it); both together keep the cap.
+    #[test]
+    fn load_options_set_the_ram_limits() {
+        #[derive(clap::Parser)]
+        struct T {
+            #[command(flatten)]
+            e: super::Engine,
+        }
+        let e = <T as clap::Parser>::parse_from(["t", "--max-ram", "16384"]).e;
+        assert_eq!((e.ram_margin, e.max_ram), (512, 16384));
+        let n = e.with(&serde_json::json!({"ram_margin": 8192})).unwrap();
+        assert_eq!((n.ram_margin, n.max_ram), (8192, 0));
+        let n = e
+            .with(&serde_json::json!({"ram_margin": 4096, "max_ram": 20480}))
+            .unwrap();
+        assert_eq!((n.ram_margin, n.max_ram), (4096, 20480));
+        let n = e.with(&serde_json::json!({"ctx": 8192})).unwrap();
+        assert_eq!((n.ram_margin, n.max_ram), (512, 16384));
     }
 
     #[test]

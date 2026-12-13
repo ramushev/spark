@@ -744,7 +744,7 @@ fn madvise(_: usize, _: usize, _: i32) {}
 
 /// Windows counts the file pages a process has touched as its memory, so a model on the card looked loaded twice in
 /// Task Manager. Emptying the working set after the upload leaves the pages in the file cache; the ones the CPU still
-/// reads come back on use.
+/// reads come back on use. The RAM cap on the working set (`memory::cap_working_set`) is set again afterwards.
 pub fn trim_working_set() {
     #[cfg(windows)]
     {
@@ -753,6 +753,8 @@ pub fn trim_working_set() {
             fn SetProcessWorkingSetSize(p: isize, min: usize, max: usize) -> i32;
         }
         unsafe { SetProcessWorkingSetSize(GetCurrentProcess(), usize::MAX, usize::MAX) };
+        let (margin, max_ram) = crate::memory::limits();
+        crate::memory::cap_working_set(crate::memory::ram_cap(margin, max_ram));
     }
 }
 
@@ -771,10 +773,10 @@ pub fn will_need(p: usize, n: usize) {
 /// Bytes of the GGUF files this process has mapped now.
 static MAPPED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// Whether the mapped model files fit in RAM with 4 GiB to spare: then their pages stay in the page cache (`cold` is
-/// a no-op) and `preload` reads them. RAM is the total, or less what other programs hold when that is known (read
-/// once: a 22 GB file on a 30 GB desktop with 20 GB available thrashed the page cache when it was preloaded).
-/// `SPARK_PRELOAD=0`/`1` overrides.
+/// Whether the mapped model files fit in RAM with 4 GiB to spare, or the RAM reserve (`--ram-margin`) when that is
+/// larger (`memory::file_fits`): then their pages stay in the page cache (`cold` is a no-op) and `preload` reads them.
+/// RAM is the total, or less what other programs hold when that is known (read once: a 22 GB file on a 30 GB desktop
+/// with 20 GB available thrashed the page cache when it was preloaded). `SPARK_PRELOAD=0`/`1` overrides.
 pub fn fits_ram() -> bool {
     match std::env::var("SPARK_PRELOAD").ok().as_deref() {
         Some("0") => false,
@@ -785,7 +787,11 @@ pub fn fits_ram() -> bool {
                 crate::memory::total_ram()
                     .map(|t| crate::memory::available_ram().map_or(t, |a| a.min(t)))
             });
-            ram.is_some_and(|t| MAPPED.load(std::sync::atomic::Ordering::Relaxed) + (4 << 30) <= t)
+            let (margin, max_ram) = crate::memory::limits();
+            ram.is_some_and(|t| {
+                let mapped = MAPPED.load(std::sync::atomic::Ordering::Relaxed);
+                crate::memory::file_fits(mapped, t, margin, max_ram)
+            })
         }
     }
 }

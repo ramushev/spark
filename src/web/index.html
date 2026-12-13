@@ -262,7 +262,7 @@ dialog .settings-body { max-height: 74dvh; overflow-y: auto; }
 .settings-actions .note { flex-basis: 100%; margin-top: 0; }
 .mcp-path { font-family: var(--mono); overflow-wrap: anywhere; user-select: all; }
 #runtime-controls { min-width: 0; border: 0; padding: 0; margin: 0; }
-#gpu-runtime, #preset-save { margin-top: 14px; }
+#memory-limits, #gpu-runtime, #preset-save { margin-top: 14px; }
 #add-model .row { margin-top: 6px; }
 #settings-tools .row { flex-wrap: wrap; }
 #settings-tools .row > div { flex-basis: 150px; }
@@ -464,12 +464,19 @@ progress { width: 100%; height: 6px; accent-color: var(--accent); margin-top: 10
             <div class="row">
               <div><label for="ectx">Context window (tokens)</label><input id="ectx" type="number" min="256" max="1048576" step="1" value="4096"></div>
             </div>
+            <div id="memory-limits" role="group" aria-labelledby="memory-limits-title">
+              <h4 id="memory-limits-title">Memory reserve</h4>
+              <div class="row">
+                <div><label for="eram">RAM reserve (MB)</label><input id="eram" type="number" min="0" max="16777216" step="1"></div>
+                <div id="vram-reserve" hidden><label for="emargin">VRAM reserve (MB)</label><input id="emargin" type="number" min="0" max="1048576" step="1"></div>
+              </div>
+              <p class="note" id="memory-note"></p>
+            </div>
             <div id="gpu-runtime" role="group" aria-labelledby="gpu-runtime-title" hidden>
               <h4 id="gpu-runtime-title">Advanced runtime</h4>
               <div class="row">
                 <div><label for="ekv">KV cache format</label><select id="ekv"><option value="f16">f16</option><option value="q8">q8</option><option value="q4">q4</option><option value="q2">q2</option></select></div>
                 <div><label for="ecache">Chat cache (MB)</label><input id="ecache" type="number" min="0" max="1048576" step="1"></div>
-                <div><label for="emargin">VRAM reserve (MB)</label><input id="emargin" type="number" min="0" max="1048576" step="1"></div>
               </div>
               <p class="note">Smaller KV formats use less memory.</p>
               <div class="row">
@@ -1479,17 +1486,28 @@ function tags(m) {
   if (m.image != null) t.push(`<i>${m.image ? 'Text + image' : 'Text'}</i>`);
   return t.join('');
 }
+// This computer's RAM and VRAM in bytes: the loaded model's VRAM reading, else the driver's (no model loaded, or
+// after Unload). 0 when unknown.
+function memTotals() {
+  const s = lastStats;
+  return { r: s?.system?.ram_total || 0, v: s?.vram?.[1] || Math.max(0, ...(s?.system?.gpus || []).map(g => g?.memory_total || 0)) };
+}
+// What Spark may use after the reserves: `ram_margin` and `vram_margin` in MB (`max_ram` > 0 replaces the RAM
+// reserve with a cap). A per-device VRAM reserve such as "512,256" counts as none here.
+function memRoom(o, { r, v }) {
+  const mb = 2 ** 20, ram = o?.max_ram > 0 ? Math.min(r, o.max_ram * mb) : r - (Number(o?.ram_margin) || 0) * mb;
+  return { ram: Math.max(0, ram), vram: Math.max(0, v - (Number(o?.vram_margin) || 0) * mb) };
+}
 // Where the weights would sit: VRAM alone, spilling to RAM, or also streaming from SSD (no VRAM: RAM, RAM + SSD).
-// ponytail: an estimate from the file size against this computer's memory, not a measured run. Ask the server for a
-// real placement only if this proves misleading.
+// ponytail: an estimate from the file size against this computer's memory less the reserves, not a measured run. Ask
+// the server for a real placement only if this proves misleading.
 function fit(bytes) {
-  const s = lastStats, r = s?.system?.ram_total || 0;
-  // The loaded model's reading, else the driver's (no model loaded, or after Unload).
-  const v = s?.vram?.[1] || Math.max(0, ...(s?.system?.gpus || []).map(g => g?.memory_total || 0));
+  const t = memTotals(), { r, v } = t;
   if (!v && !r) return '';
+  const room = memRoom(engineSettings, t);
   const gpu = v ? 'VRAM + ' : '';
-  if (v && bytes * 1.1 <= v) return 'VRAM';
-  if (bytes <= v + r * .8) return gpu + 'RAM';
+  if (v && bytes * 1.1 <= room.vram) return 'VRAM';
+  if (bytes <= room.vram + Math.min(r * .8, room.ram)) return gpu + 'RAM';
   return gpu + 'RAM + SSD';
 }
 function modelRow(m) {
@@ -1502,7 +1520,7 @@ const modelState = s => JSON.stringify([s?.model, s?.model_file, s?.loading, s?.
 drop($('model'), o => { const m = known.find(m => m.id === o.value); return m ? modelRow(m) : esc(o.textContent); });
 drop($('files'), o => { const f = hfFiles.find(f => f.file === o.value); return f ? modelRow({ id: f.file, bytes: f.bytes }) : esc(o.textContent); });
 // Keep runtime edits in this page until an explicit Apply or Calibrate.
-const EO = { ectx: 'ctx', emtp: 'mtp', ekv: 'kv', ecache: 'cache_ram', emargin: 'vram_margin', echunk: 'chunk' };
+const EO = { ectx: 'ctx', emtp: 'mtp', ekv: 'kv', ecache: 'cache_ram', eram: 'ram_margin', emargin: 'vram_margin', echunk: 'chunk' };
 let engineSettings = null, loadingModel = false;
 drop($('ekv'));
 drop($('logs-filter'));
@@ -1535,8 +1553,25 @@ function updateRuntime() {
   $('eapply').textContent = loaded ? 'Apply & reload' : 'Apply & load';
   $('ereset').disabled = !pending;
   $('ecalb').textContent = pending ? 'Apply & calibrate' : 'Calibrate';
-  const note = pending ? 'Unapplied changes.' : engineSettings?.gpu === false ? 'CPU mode. Only context applies.' : '';
+  const note = pending ? 'Unapplied changes.' : engineSettings?.gpu === false ? 'CPU mode. Only context and RAM reserve apply.' : '';
   if ($('enote').textContent !== note) $('enote').textContent = note;
+  memoryNote();
+}
+
+// What the reserves in the fields leave Spark, so a value can be judged before it is applied.
+function memoryNote() {
+  const t = memTotals(), o = engineSettings, field = id => $(id).value === '' ? undefined : Number($(id).value);
+  let text = 'Kept free for the system and other programs.';
+  if (o && (t.r || t.v)) {
+    // An edited RAM reserve replaces a --max-ram cap, as the server does.
+    const ram = $('eram').dataset.dirty ? { ram_margin: field('eram'), max_ram: 0 } : { ram_margin: o.ram_margin, max_ram: o.max_ram };
+    const room = memRoom({ ...ram, vram_margin: field('emargin') ?? o.vram_margin }, t), parts = [];
+    if (t.r) parts.push(`${gb(room.ram)} of ${gb(t.r)} RAM`);
+    if (t.v && o.gpu && $('emargin').value !== '') parts.push(`${gb(room.vram)} of ${gb(t.v)} VRAM`);
+    if (parts.length) text = `Spark uses up to ${parts.join(' and ')}; the rest stays free for other programs.`;
+    if (ram.max_ram > 0) text += ' RAM is capped by --max-ram; a reserve set here replaces the cap.';
+  }
+  if ($('memory-note').textContent !== text) $('memory-note').textContent = text;
 }
 
 function showOpts(options) {
@@ -1555,6 +1590,7 @@ function showOpts(options) {
   $('emargin').placeholder = $('emargin').dataset.applied === '' && options.vram_margin ? 'Per-device' : '';
   $('ekv').sync();
   $('gpu-runtime').hidden = !options.gpu;
+  $('vram-reserve').hidden = !options.gpu;
   $('ecal').hidden = options.calibrated !== false;
   updateRuntime();
 }
@@ -1844,7 +1880,7 @@ async function stats() {
   if (s?.unloaded && statusText === 'Unloading model…') status('');
   const denied = showMonitorAccess(error);
   dashboard.update(s, dashboardVisible && !denied);
-  if (firstStats) $('files').sync();
+  if (firstStats) { $('files').sync(); memoryNote(); }
   // Stats arrive during replies; the full model list may wait behind an external client's generation.
   if (s && !s.loading && !$('model').disabled) {
     const file = s.model_file || s.model;

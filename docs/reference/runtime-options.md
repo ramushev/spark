@@ -54,8 +54,9 @@ conversations or imports a JSON backup into this browser.
 sampling. Changes apply to the next reply. **Settings → Tools** lists MCP servers, browser tool selections,
 permissions, and limits. **Settings → Access** shows the access mode, client endpoint, and browser key.
 
-**Settings → Models → Runtime settings** controls the server's context window, KV cache, chat cache, VRAM reserve,
-MTP drafts, and prefill chunk. Use **Apply & reload** to submit edits to the loaded model, or **Apply & load** to
+**Settings → Models → Runtime settings** controls the server's context window, RAM reserve, VRAM reserve, KV cache,
+chat cache, MTP drafts, and prefill chunk. Under the reserves the page says how much RAM and VRAM that leaves Spark
+(see [Memory reserve](#memory-reserve)). Use **Apply & reload** to submit edits to the loaded model, or **Apply & load** to
 start an installed model with those edits. Settings apply server-wide until restart. Switching models leaves
 pending edits in the browser. **Calibrate** uses pending runtime settings and replaces prefill and MTP values
 with its measurements. Server load options are sent as `options` to `POST /api/load`.
@@ -283,9 +284,12 @@ other MCP clients use, and pass it with `--mcp <file>` (or `SPARK_MCP`; the defa
   they use an int16 codebook against int8 activations, as the reference implementation does. On a Ryzen 5 7600X with the
   RTX 3060 at `--vram-margin 4096` (about 8 GB free) and `--fixed-experts`, Gyro-S decodes at 12.3-12.6 tok/s with the
   integer kernel against 8.3-8.7 with the f32 one. The two do not give the same bits, so greedy output differs.
-- `--vram-margin` MB of VRAM left free. One value applies to every device; `512,256` gives one per device in
-  `--device` order, and `0:512,1:256` gives one per GPU index. On a GPU that drives no display, `--vram-margin 256` keeps more experts
-  resident (+1-2% prefill); 128 runs out of memory.
+- `--vram-margin` MB of VRAM left free (Settings: **VRAM reserve**, 512 by default). One value applies to every
+  device; `512,256` gives one per device in `--device` order, and `0:512,1:256` gives one per GPU index. On a GPU that
+  drives no display, `--vram-margin 256` keeps more experts resident (+1-2% prefill); 128 runs out of memory.
+- `--ram-margin` MB of RAM left free for the system and other programs (Settings: **RAM reserve**, 512 by default),
+  and `--max-ram` an absolute cap in MB that replaces it (0, the default, uses the reserve). See
+  [Memory reserve](#memory-reserve).
 - `--kv q8` halves the KV cache (345 instead of 650 MB at 32K) at about 6% slower 32K decode and 14% slower 32K prefill.
   `--kv q4` and `--kv q2` store it in 4-bit and 2-bit form (about 28% and 19% of the f16 size) for very long
   contexts. Attention then reads rounded keys and values, so the output can differ from f16; q2 differs most.
@@ -561,6 +565,30 @@ short partway through the load, the layers left are split (`N of M layers whole`
 
 Speed on real hardware has not been recorded yet.
 
+## Memory reserve
+
+The RAM reserve (`--ram-margin`, **Settings → Models → Runtime settings → RAM reserve**) and the VRAM reserve
+(`--vram-margin`, **VRAM reserve**) are memory Spark leaves free for the system and other programs. Both are in MB,
+512 by default, and take effect on the next load (**Apply & reload**). The page sends them to `POST /api/load` as
+`ram_margin` and `vram_margin`, and `GET /api/models` reports them in `options` with `max_ram`.
+
+- **RAM.** Spark's cap is the total RAM less the reserve, or `--max-ram` when that is given. A RAM reserve set on the
+  page clears a `--max-ram` from the command line (the cap would otherwise override it); `max_ram` in the load
+  options sets the cap. The cap bounds memory Spark owns: a model whose baked tensors and LoRA factors do not fit is
+  refused, and the chat cache (`--cache-ram`) shrinks to what is left. The model file is read into RAM ahead of use
+  only when it leaves the reserve free (at least 4 GiB, see [Page cache](#page-cache)). On Windows the file pages that
+  the CPU experts read count as Spark's memory (its working set), so Spark also holds its working set under the cap:
+  pages past it move to the standby list, where they stay cached and count as available to other programs. On Linux
+  and macOS those pages are page cache, which the kernel gives to other programs on its own. The load log names the
+  cap (`RAM cap ... MB`).
+- **VRAM.** The reserve is what each GPU keeps free after the weights and the expert slots are placed, for every
+  model family: the main engine places experts until only the reserve is free, and the models with their own forward
+  (DeepSeek, GLM, Gemma 4, Hy4, Kolibri, GigaChat 4, Inkling 2, Raon) cap their weight budget so that it stays free.
+  A per-device reserve (`512,256`) can be given on the command line only; the page then shows *Per-device*.
+
+A larger reserve keeps more memory free at the cost of speed: fewer experts fit in VRAM, and a model larger than RAM
+reads more of itself from the drive.
+
 ## Page cache
 
 Experts that do not fit in VRAM are read from the GGUF through the page cache. A file system that keeps file data out
@@ -573,8 +601,8 @@ file in, or onto another file system.
 `SPARK_HUGEPAGE=1` asks for huge pages on the model map. It made decode slower on a model larger than RAM (about 69-78
 against 115 tok/s, many more major faults in the same report), so leave it off there.
 
-When the model files fit in RAM with 4 GiB to spare, they are read into the page cache in the background from the
-start and nothing is dropped, so experts that run on the CPU do not wait for the drive on their first use.
+When the model files fit in RAM with 4 GiB to spare (or the RAM reserve, when that is larger), they are read into
+the page cache in the background from the start and nothing is dropped, so experts that run on the CPU do not wait for the drive on their first use.
 `SPARK_PRELOAD=1` forces that, `SPARK_PRELOAD=0` turns it off. On Linux the RAM is the cgroup's memory limit when
 that is lower than the machine's RAM (a container or a systemd unit with `MemoryMax`), since the page cache counts
 toward the limit. A limit set outside the container's own cgroup namespace is not visible: Docker inside an LXC

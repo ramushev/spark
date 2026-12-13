@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- **RAM reserve** in Settings next to the VRAM reserve (`--ram-margin`, also `ram_margin` and `max_ram` in the
+  `/api/load` options). The reserve now also decides whether the model file is read into RAM ahead of use, holds
+  Spark's working set under the RAM cap on Windows, and the VRAM reserve applies to every model family.
+  [Memory reserve](docs/reference/runtime-options.md#memory-reserve)
 - Dense models larger than VRAM load with `--gpu`: each layer's FFN is split between VRAM and RAM, and the CPU
   computes its share while the GPU computes the rest. `SPARK_DENSE_SPLIT=0` turns it off.
   [Dense models larger than VRAM](docs/reference/runtime-options.md#dense-split)
