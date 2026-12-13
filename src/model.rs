@@ -3375,9 +3375,12 @@ mod tests {
             let got = model.mv_cached(&t, &x, &cache);
             let mut reference = vec![0.0; rows];
             t.matvec(&x, &mut reference);
-            // Q8_0 integer projections now work at their native 32-element block size, including 96 columns.
+            // The shared integer kernels (the default without AVX2) take Q8_0 at its native 32-element block size,
+            // 96 columns included. The AVX2 kernels take whole 256-element Q8_K blocks and leave other widths to the
+            // float path.
             if ty == Q8_0 {
-                assert!(cache.get().is_some());
+                let integer = cpu_moe::affine_block_elems(Q8_0).is_some() || cols % 256 == 0;
+                assert_eq!(cache.get().is_some(), integer, "Q8_0 with {cols} columns");
                 let up = Tensor { scale: 1.25, ..t };
                 assert_eq!(model.mv_cached(&up, &x, &cache), model.mv(&up, &x));
                 let peak = reference.iter().copied().map(f32::abs).fold(0.0, f32::max);
