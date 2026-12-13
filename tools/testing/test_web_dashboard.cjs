@@ -585,9 +585,9 @@ test('System keeps five resource cards, includes Spark in total RAM, and does no
   const { root, dashboard, s } = dashboardEnv(), GiB = 2 ** 30;
   s.system = { ram_total: 32 * GiB, ram_used: 16 * GiB, rss: 8 * GiB, cpu_pct: 0 };
   dashboard.update(s);
-  const memory = root.querySelector('#dash-memory');
+  const memory = root.querySelector('#dash-resources');
   assert.equal(memory.children.length, 5);
-  assert.deepEqual(memory.children.map(r => r.children[0].textContent), ['CPU', 'GPU', 'RAM', 'VRAM', 'SSD']);
+  assert.deepEqual(memory.children.map(r => r.children[0].children[0].textContent), ['CPU', 'GPU', 'RAM', 'VRAM', 'SSD']);
   const [cpu, gpu, ram, vram, ssd] = memory.children;
   assert.equal(cpu.children[1].textContent, '0%', 'measured idle remains distinguishable from unavailable');
   for (const r of [gpu, vram, ssd]) assert.equal(r.children[1].textContent, '—');
@@ -607,14 +607,14 @@ test('System keeps five resource cards, includes Spark in total RAM, and does no
 
 test('System histories retain real timestamps, sample in Chat, break on missing data, and expire', () => {
   const { sandbox, root, dashboard, s } = dashboardEnv();
-  const resource = i => root.querySelector('#dash-memory').children[i];
+  const resource = i => root.querySelector('#dash-resources').children[i];
   const lines = i => descendants(resource(i)).filter(e => e.tagName === 'polyline');
   const circles = i => descendants(resource(i)).filter(e => e.tagName === 'circle');
   s.system.cpu_pct = 0; dashboard.update(s, false);
   assert.equal(resource(0).children[1].textContent, '—', 'hidden collection does not render');
   sandbox.advanceTime(2500); s.system.cpu_pct = 100; dashboard.update(s, false); dashboard.update(s);
   assert.equal(lines(0).length, 1);
-  assert.deepEqual(lines(0)[0].attrs.points.split(' ').map(p => p.split(',').map(Number)), [[210.83, 31], [220, 1]], 'fixed percentage scale and real time axis');
+  assert.deepEqual(lines(0)[0].attrs.points.split(' ').map(p => p.split(',').map(Number)), [[210.83, 55], [220, 1]], 'fixed percentage scale and real time axis');
   assert.equal(lines(0)[0].attrs.fill, 'none');
   assert.equal(descendants(resource(0)).some(e => e.tagName === 'linearGradient'), false);
   sandbox.advanceTime(1000); delete s.system.cpu_pct; dashboard.update(s);
@@ -636,9 +636,9 @@ test('System histories retain real timestamps, sample in Chat, break on missing 
 
 test('System pause freezes readings and timeline while collecting new samples; resume catches up', () => {
   const { sandbox, root, dashboard, s } = dashboardEnv();
-  const resource = root.querySelector('#dash-memory').children[0], pause = root.querySelector('#dash-system-pause');
+  const resource = root.querySelector('#dash-resources').children[0], pause = root.querySelector('#dash-system-pause');
   s.system.cpu_pct = 25; dashboard.update(s); pause.events.click();
-  assert.equal(pause.textContent, 'Resume'); assert.equal(pause.attrs['aria-pressed'], 'true');
+  assert.equal(pause.title, 'Resume'); assert.equal(pause.attrs['aria-pressed'], 'true');
   sandbox.advanceTime(1000); s.system.cpu_pct = 90; dashboard.update(s);
   assert.equal(resource.children[1].textContent, '25%');
   assert.equal(root.querySelector('#dash-system-state').textContent, 'Paused');
@@ -652,7 +652,7 @@ test('System pause freezes readings and timeline while collecting new samples; r
 
 test('opening Dashboard does not timestamp old stats as new telemetry; keyboard inspection is synchronized', () => {
   const { sandbox, root, dashboard, s } = dashboardEnv();
-  const resources = root.querySelector('#dash-memory').children;
+  const resources = root.querySelector('#dash-resources').children;
   const cpu = resources[0], gpu = resources[1];
   const svg = descendants(cpu).find(e => e.tagName === 'svg');
   const tip = r => descendants(r).find(e => e.className === 'resource-tip');
@@ -675,7 +675,7 @@ test('opening Dashboard does not timestamp old stats as new telemetry; keyboard 
 
 test('System GPU and SSD use actual telemetry, and device/capacity changes break the line', () => {
   const { sandbox, root, dashboard, s } = dashboardEnv();
-  const resources = root.querySelector('#dash-memory').children;
+  const resources = root.querySelector('#dash-resources').children;
   const lines = i => descendants(resources[i]).filter(e => e.tagName === 'polyline');
   s.device = 'Active GPU'; s.vram = [12 * 2 ** 30, 24 * 2 ** 30];
   s.system = { gpus: [{ id: 'a', name: 'Other GPU', utilization: 90 }, { id: 'b', name: 'Active GPU', utilization: 30 }], ssd_pct: 0, ssd_device: 'nvme0n1' };
@@ -696,7 +696,7 @@ test('System GPU and SSD use actual telemetry, and device/capacity changes break
 
 test('VRAM falls back to the driver reading when no model is loaded', () => {
   const { root, dashboard, s } = dashboardEnv();
-  const vram = root.querySelector('#dash-memory').children[3];
+  const vram = root.querySelector('#dash-resources').children[3];
   delete s.vram; s.unloaded = true;
   s.system = { gpus: [{ id: 'nvidia:0', name: 'GPU', utilization: 0, memory_used: 1.5 * 2 ** 30, memory_total: 16 * 2 ** 30 }] };
   dashboard.update(s);

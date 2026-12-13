@@ -177,7 +177,7 @@ function systemMonitor() {
     const load = (name, value, title, key = name, device = '') => percent(value) == null ? unknown(name)
       : { value, text: Math.round(value).toString(), unit: '%', title, key, device };
     const memory = (name, used, total, extra = '', device = '') => !Number.isFinite(used) || used < 0 || !Number.isFinite(total) || total <= 0 || used > total ? unknown(name)
-      : { value: 100 * used / total, text: (used / 2 ** 30).toFixed(1), unit: `/ ${(total / 2 ** 30).toFixed(1)} GiB`,
+      : { value: 100 * used / total, text: (used / 2 ** 30).toFixed(1), unit: ` / ${(total / 2 ** 30).toFixed(1)} GiB`,
         title: `${name}: ${gb(used)} / ${gb(total)} (${(100 * used / total).toFixed(1)}% used)${extra}`, key: `${name}:${total}`,
         device: device || `${name === 'RAM' ? 'System' : 'Graphics'} memory` };
     const gpus = (Array.isArray(y.gpus) ? y.gpus : []).filter(g => g && percent(g.utilization) != null);
@@ -216,7 +216,7 @@ function systemMonitor() {
     rows.forEach(r => {
       const reading = current?.values[r.index], valid = reading?.value != null;
       r.number.textContent = valid ? reading.text : '—'; r.unit.textContent = valid ? reading.unit : '';
-      r.row.toggleAttribute('data-empty', !valid);
+      r.row.className = valid ? 'resource' : 'resource empty';
       r.row.title = reading?.title || `${r.name} telemetry unavailable`;
       r.device.textContent = valid ? reading.device : 'Telemetry unavailable';
       r.trace.replaceChildren(); let segment = [], previous = null, sum = 0, count = 0, top = null;
@@ -243,9 +243,9 @@ function systemMonitor() {
       r.peak.textContent = count ? Math.round(top) + '%' : '—';
       r.svg.setAttribute('aria-label', `${r.name} load over the last ${range / 1000} seconds. Scale: 0 to 100 percent. ${valid ? reading.title : 'Telemetry unavailable'}. Use arrow keys to inspect history.`);
     });
-    const span = range === 60000 ? 'last minute' : 'last 5 minutes';
-    $('system-state').textContent = frozen ? connected ? `Paused · ${span}` : 'Paused · offline' : connected ? current ? `Live · ${span}` : 'Waiting' : 'Offline';
+    $('system-state').textContent = frozen ? connected ? 'Paused' : 'Paused · offline' : connected ? current ? 'Live' : 'Waiting' : 'Offline';
     $('system-state').setAttribute('data-state', frozen ? 'paused' : connected && current ? 'live' : 'offline');
+    $('system-range').textContent = range === 60000 ? 'Last minute' : 'Last 5 minutes';
     inspect();
   }
   for (const seconds of [60, 300]) $('system-' + seconds).addEventListener('click', () => {
@@ -258,7 +258,7 @@ function systemMonitor() {
     frozen = frozen ? null : { at: Date.now(), history: history.slice() }; hover = null;
     const button = $('system-pause');
     button.setAttribute('aria-pressed', String(!!frozen)); button.title = frozen ? 'Resume' : 'Pause';
-    button.querySelector('path').setAttribute('d', frozen ? 'M8 5v14l11-7z' : 'M9 5v14M15 5v14');
+    button.querySelector('path')?.setAttribute('d', frozen ? 'M8 5v14l11-7z' : 'M9 5v14M15 5v14');
     draw();
   });
   draw();

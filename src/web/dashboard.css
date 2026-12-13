@@ -38,6 +38,7 @@
 #dash-system-state::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
 #dash-system-state[data-state=offline] { color: var(--muted); }
 #dash-system-state[data-state=paused] { color: var(--num); }
+#dash-system-range { font-size: 12px; color: var(--muted); }
 #dashboard .system-controls > div { gap: 0; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; background: var(--bg); }
 #dashboard .system-controls > div button { border: 0; border-radius: 0; min-height: 32px; padding: 0 14px; background: transparent; color: var(--muted); font: 500 12px var(--sans); }
 #dashboard .system-controls button[aria-pressed=true] { color: var(--accent); background: var(--accent-soft); }
@@ -53,7 +54,7 @@
 #dashboard .resource-name { font-weight: 600; letter-spacing: .04em; color: var(--ink); }
 #dashboard .resource-kind { color: var(--muted); }
 #dashboard .resource-value { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 4px; margin-top: 10px; font: 600 34px/1.1 var(--mono); letter-spacing: -.03em; color: var(--resource-color); }
-#dashboard .resource[data-empty] .resource-value { color: var(--muted); }
+#dashboard .resource.empty .resource-value { color: var(--muted); }
 #dashboard .resource-unit { color: var(--muted); font: 400 13px var(--mono); letter-spacing: 0; white-space: nowrap; }
 #dashboard .resource-device { margin-top: 4px; color: var(--muted); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #dashboard .resource-plot { position: relative; min-width: 0; margin-top: 14px; }
