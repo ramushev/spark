@@ -27,7 +27,7 @@ const JOYAI_RE: [&str; 3] = [
 ];
 
 /// llama.cpp `LLAMA_VOCAB_PRE_TYPE_FLINT`: digits in groups of three, CJK runs, then Llama-3-style words.
-/// GPT-4o (o200k), used by Inkling 2: case-aware words with an optional contraction, digits in groups of three.
+/// GPT-4o (o200k), used by Inkling 2, GigaChat 4 and `llama4`: case-aware words with an optional contraction, digits in groups of three.
 const GPT4O_RE: &str = r"[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]*[\p{Ll}\p{Lm}\p{Lo}\p{M}]+(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|[^\r\n\p{L}\p{N}]?[\p{Lu}\p{Lt}\p{Lm}\p{Lo}\p{M}]+[\p{Ll}\p{Lm}\p{Lo}\p{M}]*(?:'[sS]|'[tT]|'[rR][eE]|'[vV][eE]|'[mM]|'[lL][lL]|'[dD])?|\p{N}{1,3}| ?[^\s\p{L}\p{N}]+[\r\n/]*|\s*[\r\n]+|\s+(?!\S)|\s+";
 
 const FLINT_RE: [&str; 3] = [
@@ -102,7 +102,7 @@ impl Tokenizer {
             "joyai-llm" | "hy_v4" => &JOYAI_RE,
             "flint" => &FLINT_RE,
             "glm4" | "glm5" | "chatglm-bpe" => &[GLM4_RE],
-            "inkling2" | "gigachat4" => &[GPT4O_RE],
+            "inkling2" | "gigachat4" | "llama4" => &[GPT4O_RE],
             "raon" => &[RAON_RE],
             _ => bail!("unsupported pre-tokenizer '{pre}'"),
         };
@@ -214,6 +214,16 @@ impl Tokenizer {
             && !eos.contains(&id)
         {
             eos.push(id);
+        }
+        if pre == "llama4" {
+            // End of turn, end of a tool-call message, end of text.
+            for t in ["<|eot|>", "<|eom|>", "<|end_of_text|>"] {
+                if let Some(id) = inner.token_to_id(t)
+                    && !eos.contains(&id)
+                {
+                    eos.push(id);
+                }
+            }
         }
         if pre == "flint" {
             // llama.cpp treats these turn markers as end of generation for Flint.
