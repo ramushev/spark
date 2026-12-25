@@ -104,6 +104,14 @@ fn arch(name: &str) -> Option<Arch> {
             k_interleave: false,
             aliases: FFN_NORM,
         },
+        // Muse Glimmer: `Weights::repacked` puts the output gate beside the query rows and turns its RoPE pairs into
+        // this engine's. The norms around each block come with `ModelConfig::sandwich`.
+        crate::muse::ARCH => Arch {
+            hybrid: false,
+            q_gate: true,
+            k_interleave: false,
+            aliases: &[],
+        },
         "qwen3" | "qwen3moe" => Arch {
             hybrid: false,
             q_gate: false,
@@ -467,6 +475,13 @@ pub struct ModelConfig {
     pub rope_layer: Vec<bool>,
     /// Per-head learned attention sinks (`blk.N.attn_sinks.weight`).
     pub attn_sinks: bool,
+    /// Muse Glimmer: token embeddings are RMS-normed, and so is the output of the attention and of the FFN before it
+    /// joins the residual (`post_attention_norm`, `post_ffw_norm`; the norm before the FFN is `ffn_norm`).
+    pub sandwich: bool,
+    /// The logits times this (0 = unscaled), then `softcap * tanh(logits / softcap)` (0 = uncapped). Both keep the
+    /// order of the logits, so an argmax on the device needs neither. See `finish_logits`.
+    pub logit_scale: f32,
+    pub softcap: f32,
     /// DeltaNet sizes, 0 without DeltaNet layers.
     pub ssm_d_inner: usize,
     pub ssm_d_state: usize,
@@ -674,8 +689,16 @@ impl ModelConfig {
                 }
             })
             .collect();
-        let swa =
-            flags("attention.sliding_window_pattern")?.unwrap_or_else(|| vec![false; n_layer]);
+        // Muse Glimmer may give a period instead of a flag a layer: `MuseConfig` reads both.
+        let muse = (arch == crate::muse::ARCH)
+            .then(|| crate::muse::MuseConfig::from_gguf(g))
+            .transpose()?;
+        let swa = match &muse {
+            Some(m) => m.swa.clone(),
+            None => {
+                flags("attention.sliding_window_pattern")?.unwrap_or_else(|| vec![false; n_layer])
+            }
+        };
         let rope_layer = flags("attention.rope_pattern")?.unwrap_or_else(|| vec![true; n_layer]);
         let n_swa = opt("attention.sliding_window");
         anyhow::ensure!(
@@ -686,7 +709,7 @@ impl ModelConfig {
             .tensors
             .get("token_embd.weight")
             .context("missing tensor token_embd.weight")?;
-        let c = ModelConfig {
+        let mut c = ModelConfig {
             n_layer,
             n_nextn,
             n_embd,
@@ -726,6 +749,9 @@ impl ModelConfig {
             n_swa,
             swa,
             rope_layer,
+            sandwich: false,
+            logit_scale: 0.0,
+            softcap: 0.0,
             attn_sinks: g.tensors.contains_key("blk.0.attn_sinks.weight"),
             ssm_d_inner: ssm("ssm.inner_size")?,
             ssm_d_state: ssm("ssm.state_size")?,
@@ -749,6 +775,13 @@ impl ModelConfig {
             eagle3: None,
             dflash: None,
         };
+        if let Some(m) = muse {
+            c.sandwich = true;
+            (c.logit_scale, c.softcap) = (m.logit_scale, m.softcap);
+            // RoPE only in the sliding-window layers, over the whole head.
+            c.rope_layer = m.swa;
+            (c.rope_base, c.n_rot) = (m.rope_base, m.head_dim);
+        }
         // Kernels divide by these and index value heads by nv / nk key heads.
         let (nk, nv) = (c.ssm_n_group, c.ssm_dt_rank);
         anyhow::ensure!(
@@ -757,6 +790,17 @@ impl ModelConfig {
             c.ssm_d_inner
         );
         Ok(c)
+    }
+
+    /// `logit_scale` and `softcap` on rows of raw logits. Nothing for the models without them.
+    pub fn finish_logits(&self, logits: &mut [f32]) {
+        if self.logit_scale != 0.0 {
+            logits.iter_mut().for_each(|l| *l *= self.logit_scale);
+        }
+        if self.softcap > 0.0 {
+            let cap = self.softcap;
+            logits.iter_mut().for_each(|l| *l = cap * (*l / cap).tanh());
+        }
     }
 
     pub fn is_moe(&self) -> bool {

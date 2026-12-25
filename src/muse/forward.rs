@@ -1,21 +1,15 @@
 //! Muse Glimmer forward, mirroring llama.cpp `src/models/muse-glimmer.cpp`. A chunk of consecutive tokens runs layer
-//! by layer; decode is a chunk of one. Matvecs go to the GPU for the matrices that fit there, attention scores too
-//! for a prompt chunk; one token's attention runs on the CPU.
-use super::MuseConfig;
-use crate::deepseek::mat::{
-    Mat, attn_rows, matvec_many, matvec_rows, matvec_rows_sets, swiglu_chunk, vec_f32,
-};
+//! by layer; decode is a chunk of one. This is the CPU forward; on a GPU the model runs on the main engine
+//! (`super::gpu`).
+use super::{MuseConfig, POST_EPS};
+use crate::deepseek::mat::{Mat, matvec_many, matvec_rows, matvec_rows_sets, vec_f32};
 use crate::deepseek::ops::{rms_norm, rms_norm_w};
 use crate::gguf::Gguf;
 use crate::kolibri::forward::head_group;
 use crate::ops::{sigmoid, silu};
 use anyhow::{Result, ensure};
 use half::f16;
-use half::slice::HalfFloatSliceExt;
 use rayon::prelude::*;
-
-/// Epsilon of the norms after attention and after the FFN; the others use the file's.
-const POST_EPS: f32 = 1e-8;
 
 struct Layer<'a> {
     attn_norm: Vec<f32>,
@@ -159,13 +153,7 @@ impl<'a> MuseModel<'a> {
 
     /// Makes the cache a proper prefix of `ids`, the longest there is, and returns its length.
     pub fn reuse(&mut self, ids: &[u32]) -> usize {
-        let same = self
-            .toks
-            .iter()
-            .zip(ids)
-            .take_while(|(a, b)| a == b)
-            .count()
-            .min(ids.len().saturating_sub(1));
+        let same = super::shared_prefix(&self.toks, ids);
         if self.truncate(same) {
             return same;
         }
@@ -247,55 +235,26 @@ impl<'a> MuseModel<'a> {
                 0
             }
         };
-        // A prompt chunk goes to the GPU, with the K/V heads of a position side by side.
-        let on_gpu = (nt > 4 && l.qkvg[0].gpu.is_some())
-            .then(|| {
-                let lo = from(p0);
-                let side_by_side = |hs: &[Vec<f16>]| -> Vec<u16> {
-                    let mut o = Vec::with_capacity((p0 + nt - lo) * kw);
-                    for r in lo - first..p0 + nt - first {
-                        for h in hs {
-                            o.extend_from_slice(h[r * hd..(r + 1) * hd].reinterpret_cast());
-                        }
-                    }
-                    o
-                };
-                attn_rows(
-                    &q,
-                    &side_by_side(ks),
-                    &side_by_side(vs),
-                    p0 - lo,
-                    nt,
-                    nh,
-                    nkv,
-                    hd,
-                    if swa { cfg.n_swa } else { 0 },
-                )
-            })
-            .flatten();
-        let mut att = on_gpu.unwrap_or_else(|| {
-            let (per, scale) = (nh / nkv, 1.0 / (hd as f32).sqrt());
-            let mut att = vec![0f32; nt * qw];
-            // A task takes up to three query heads of one K/V head, as many as `head_group` reads the keys once for.
-            let mut tasks = vec![];
-            for (i, o) in att.chunks_mut(per * hd).enumerate() {
-                for (j, o) in o.chunks_mut(3 * hd).enumerate() {
-                    tasks.push((i, (i * per + 3 * j) * hd, o));
-                }
+        let (per, scale) = (nh / nkv, 1.0 / (hd as f32).sqrt());
+        let mut att = vec![0f32; nt * qw];
+        // A task takes up to three query heads of one K/V head, as many as `head_group` reads the keys once for.
+        let mut tasks = vec![];
+        for (i, o) in att.chunks_mut(per * hd).enumerate() {
+            for (j, o) in o.chunks_mut(3 * hd).enumerate() {
+                tasks.push((i, (i * per + 3 * j) * hd, o));
             }
-            tasks.into_par_iter().for_each(|(i, at, o)| {
-                let (pos, g) = (p0 + i / nkv, i % nkv);
-                let r = (from(pos) - first) * hd..(pos + 1 - first) * hd;
-                head_group(
-                    &q[at..at + o.len()],
-                    &ks[g][r.clone()],
-                    &vs[g][r],
-                    hd,
-                    scale,
-                    o,
-                );
-            });
-            att
+        }
+        tasks.into_par_iter().for_each(|(i, at, o)| {
+            let (pos, g) = (p0 + i / nkv, i % nkv);
+            let r = (from(pos) - first) * hd..(pos + 1 - first) * hd;
+            head_group(
+                &q[at..at + o.len()],
+                &ks[g][r.clone()],
+                &vs[g][r],
+                hd,
+                scale,
+                o,
+            );
         });
         att.par_iter_mut()
             .with_min_len(4096)
@@ -307,21 +266,6 @@ impl<'a> MuseModel<'a> {
     /// SwiGLU FFN of `nt` normed rows, before its norm.
     fn ffn(&self, il: usize, h: &[f32], nt: usize) -> Vec<f32> {
         let l = &self.layers[il];
-        // On the GPU a chunk is one expert that every token picks with weight 1: no round trip of the wide rows.
-        if nt > 4
-            && [l.gate, l.up, l.down].iter().all(|m| m.gpu.is_some())
-            && let Some(y) = swiglu_chunk(
-                &[l.gate],
-                &[l.up],
-                &[l.down],
-                &[(0..nt).map(|t| (t, 0, 1.0)).collect()],
-                h,
-                1,
-                0.0,
-            )
-        {
-            return y;
-        }
         let nff = self.cfg.n_ff;
         let mut a = if nt == 1 {
             matvec_many(&[l.gate, l.up], h, 0)
@@ -400,6 +344,28 @@ impl<'a> MuseModel<'a> {
             crate::term::prefilled(c.len());
         }
         logits
+    }
+}
+
+impl super::Lm for MuseModel<'_> {
+    fn n_ctx(&self) -> usize {
+        self.cfg.n_ctx
+    }
+    fn cached(&self) -> &[u32] {
+        &self.toks
+    }
+    fn reset(&mut self) -> Result<()> {
+        MuseModel::reset(self);
+        Ok(())
+    }
+    fn reuse(&mut self, ids: &[u32]) -> Result<usize> {
+        Ok(MuseModel::reuse(self, ids))
+    }
+    fn prefill(&mut self, ids: &[u32]) -> Result<Vec<f32>> {
+        Ok(MuseModel::prefill(self, ids))
+    }
+    fn step(&mut self, id: u32) -> Result<Vec<f32>> {
+        Ok(MuseModel::step(self, id))
     }
 }
 

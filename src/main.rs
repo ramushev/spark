@@ -1505,7 +1505,28 @@ impl Engine {
         g: &'a Gguf,
         aux: Option<&'a Gguf>,
     ) -> anyhow::Result<Model<'a>> {
-        Model::load_with_matvec(g, aux, &self.lora_specs(), self.fast_cpu && !self.gpu)
+        let m = Model::load_with_matvec(g, aux, &self.lora_specs(), self.fast_cpu && !self.gpu)?;
+        // Its CPU forward is `MuseModel`; `Model` holds the attention rows in the file's order (`Weights::repacked`).
+        anyhow::ensure!(
+            self.gpu || !m.cfg.sandwich,
+            "'{}' models run with this command only on a GPU (--gpu)",
+            m.cfg.arch
+        );
+        Ok(m)
+    }
+
+    /// The options Muse Glimmer runs with on the main GPU engine, or None when no GPU opens: then it runs on the CPU.
+    /// It needs no `--gpu`, as the other models with a chat of their own; it holds one sequence and has no drafts.
+    fn muse_engine(&self) -> Option<Engine> {
+        let d = self.device.first().copied().unwrap_or(0);
+        if let Err(e) = backend::open(self.backend.as_deref(), d) {
+            say!("warning: no GPU for muse-glimmer, it runs on the CPU: {e:#}");
+            return None;
+        }
+        let mut e = self.clone();
+        (e.gpu, e.parallel, e.mtp) = (true, 1, Some(0));
+        (e.mtp_model, e.draft_model, e.spec_type) = (None, None, "none".into());
+        Some(e)
     }
 
     pub fn lora_specs(&self) -> Vec<(String, f32)> {
@@ -2391,9 +2412,12 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             let g = Gguf::open(&model)?;
             // Kolibri and Inkling 2 have their own forwards: the continuation goes in a token at a time.
             macro_rules! score_tokenwise { ($chat:path, $model:path) => {{
-                use $chat as chat; use $model as Fwd;
+                use $chat as chat;
                 engine.ds_env()?;
                 chat::gpu_defaults();
+                score_tokenwise!($model)
+            }}; ($model:path) => {{
+                use $model as Fwd;
                 let mut m = Fwd::new(&g)?;
                 let (mut argmax, mut top5) = (Vec::new(), Vec::new());
                 let mut logits = m.prefill(&prompt);
@@ -2416,7 +2440,11 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 score_tokenwise!(spark::kolibri::chat, spark::kolibri::forward::KolibriModel)
             }
             if arch == spark::muse::ARCH {
-                score_tokenwise!(spark::muse::chat, spark::muse::forward::MuseModel)
+                // On a GPU it scores as the models of the main engine do, below.
+                match engine.muse_engine() {
+                    Some(e) => engine = e,
+                    None => score_tokenwise!(spark::muse::forward::MuseModel),
+                }
             }
             if arch == spark::gigachat4::ARCH {
                 score_tokenwise!(
@@ -2576,7 +2604,10 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 } else {
                     prompt
                 };
-                return spark::muse::chat::generate(&g, &prompt, n, engine.muse_opts());
+                let e = engine.muse_engine();
+                let m = e.as_ref().map(|_| Model::load(&g)).transpose()?;
+                let mut lm = muse_lm(&g, m.as_ref(), e, &model)?;
+                return spark::muse::chat::generate(&mut *lm, &g, &prompt, n, engine.muse_opts());
             }
             if g.get("general.architecture").ok().and_then(|v| v.as_str())
                 == Some(spark::raon::ARCH)
@@ -2862,7 +2893,16 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             let g = Gguf::open(&model)?;
             engine.own_warn(&g);
             engine.ctx = engine.ctx.max(pp.iter().max().unwrap_or(&0) + tg);
-            if let Some(arch) = g.get("general.architecture").ok().and_then(|v| v.as_str()) {
+            let arch = g.get("general.architecture").ok().and_then(|v| v.as_str());
+            // Muse Glimmer on a GPU is a model of the main engine.
+            let muse = (arch == Some(spark::muse::ARCH))
+                .then(|| engine.muse_engine())
+                .flatten();
+            let own = arch.filter(|_| muse.is_none());
+            if let Some(e) = muse {
+                engine = e;
+            }
+            if let Some(arch) = own {
                 if arch == "deepseek41"
                     || arch == "glm5-next"
                     || arch == "gemma4"
@@ -2891,7 +2931,6 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                     } else if arch == spark::raon::ARCH {
                         bench_raon(&g, &model, &pp, tg, reps, json_out, &mut engine)
                     } else if arch == spark::muse::ARCH {
-                        spark::muse::chat::gpu_defaults();
                         bench_muse(&g, &model, &pp, tg, reps, json_out, &mut engine)
                     } else if spark::inkling2::is_arch(arch) {
                         bench_inkling2(&g, &model, &pp, tg, reps, json_out, &mut engine)
@@ -3555,7 +3594,10 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                     image.is_empty(),
                     "--image is not supported for muse-glimmer"
                 );
-                return spark::muse::chat::chat(&g, system, n, engine.muse_opts());
+                let e = engine.muse_engine();
+                let m = e.as_ref().map(|_| Model::load(&g)).transpose()?;
+                let mut lm = muse_lm(&g, m.as_ref(), e, &model)?;
+                return spark::muse::chat::chat(&mut *lm, &g, system, n, engine.muse_opts());
             }
             if g.get("general.architecture").ok().and_then(|v| v.as_str())
                 == Some(spark::raon::ARCH)
@@ -5432,7 +5474,7 @@ fn arch_default_chunk(arch: &str) -> Option<usize> {
         || arch == spark::gigachat4::ARCH
     {
         Some(1024)
-    } else if spark::inkling2::is_arch(arch) || arch == spark::muse::ARCH {
+    } else if spark::inkling2::is_arch(arch) {
         Some(256)
     }
     // its GPU prefill clamps to 256
@@ -7454,6 +7496,24 @@ fn open_mtp_gguf(path: Option<&Path>) -> anyhow::Result<Option<Gguf>> {
     Ok(Some(Gguf::open(&gguf)?))
 }
 
+/// Muse Glimmer on the GPU engine with the options `e` and the weights `m`, else (both None) on the CPU.
+fn muse_lm<'a>(
+    g: &'a Gguf,
+    m: Option<&'a Model<'a>>,
+    e: Option<Engine>,
+    path: &Path,
+) -> anyhow::Result<Box<dyn spark::muse::Lm + 'a>> {
+    let cpu = |g| anyhow::Ok(spark::muse::forward::MuseModel::new(g)?);
+    let (Some(m), Some(mut e)) = (m, e) else {
+        return Ok(Box::new(cpu(g)?));
+    };
+    let n_ctx = spark::muse::MuseConfig::from_gguf(g)?.n_ctx;
+    match e.runner(m, path)? {
+        Runner::Gpu(r) => Ok(Box::new(spark::muse::gpu::MuseGpu::new(r, n_ctx))),
+        _ => anyhow::bail!("muse-glimmer: no GPU engine"),
+    }
+}
+
 /// Loads `model`, answers `w` (the /api/load request that asked for it) and serves until another model is asked
 /// for or `--auto-unload` ends it. The model and its GPU memory are freed on return.
 /// A model file's name without `.gguf`: its name in `/v1/models` and in the replies unless `--alias` gives one.
@@ -7547,7 +7607,16 @@ fn serve_model(
             spark::kolibri::ARCH => spark::kolibri::chat::serve(&g, &tok, &name)?,
             spark::gigachat4::ARCH => spark::gigachat4::chat::serve(&g, &tok, &name)?,
             spark::raon::ARCH => spark::raon::chat::serve(&g, &tok, &name)?,
-            spark::muse::ARCH => spark::muse::chat::serve(&g, &tok, &name, engine.muse_opts())?,
+            spark::muse::ARCH => {
+                let e = engine.muse_engine();
+                let lm = if e.is_some() {
+                    m = Model::load(&g)?;
+                    muse_lm(&g, Some(&m), e, model)?
+                } else {
+                    muse_lm(&g, None, None, model)?
+                };
+                spark::muse::chat::serve(lm, &tok, &name, engine.muse_opts())?
+            }
             _ => spark::inkling2::chat::serve(
                 &g,
                 &tok,
@@ -7605,11 +7674,18 @@ fn serve_model(
         (st.backend, st.device, st.ctx, st.slots) = match &r {
             Runner::Gpu(g) => (g.gpu.name().into(), g.gpu.device(), engine.ctx, g.slots()),
             Runner::Own(_) => {
-                let d = spark::deepseek::mat::dev_stats();
+                let d = own_stats();
+                let trained = st.ctx_train.unwrap_or(0) as usize;
+                // Muse on the GPU holds the K/V cache of --ctx, as the main engine.
+                let ctx = match spark::muse::gpu::stats() {
+                    Some(_) if trained > 0 => engine.ctx.min(trained),
+                    Some(_) => engine.ctx,
+                    None => spark::ctx_limit(trained),
+                };
                 (
                     d.as_ref().map_or("cpu", |d| d.0).into(),
                     d.map(|d| d.1).unwrap_or_default(),
-                    spark::ctx_limit(st.ctx_train.unwrap_or(0) as usize),
+                    ctx,
                     1,
                 )
             }
@@ -7648,11 +7724,16 @@ fn serve_model(
     Ok(next)
 }
 
+/// Backend, card and VRAM of a model outside the main engine, or of Muse Glimmer.
+fn own_stats() -> Option<spark::muse::gpu::Stats> {
+    spark::muse::gpu::stats().or_else(spark::deepseek::mat::dev_stats)
+}
+
 /// The side panel's device memory, expert cache and MTP counts.
 fn gpu_stats(r: &Runner, s: &mut serve::Stats) {
     match r {
         Runner::Gpu(g) => gpu_model_stats(g, s),
-        Runner::Own(_) => s.vram = spark::deepseek::mat::dev_stats().and_then(|d| d.2),
+        Runner::Own(_) => s.vram = own_stats().and_then(|d| d.2),
         _ => {}
     }
 }
@@ -10095,7 +10176,7 @@ mod calibrate_cli_tests {
             ("gigachat4", 1024),
             ("inkling2_loop", 256),
             ("inkling2", 256),
-            ("muse-glimmer", 256),
+            ("muse-glimmer", 4096),
             ("qwen35moe", 4096),
         ] {
             let space = build_space(arch, &s, true);

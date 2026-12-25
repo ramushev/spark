@@ -120,7 +120,7 @@ impl<'a> Tensor<'a> {
 }
 
 /// A tensor whose backing bytes belong to the loader or an adapter.
-struct OwnedTensor {
+pub struct OwnedTensor {
     ty: GgmlType,
     cols: usize,
     rows: usize,
@@ -129,7 +129,7 @@ struct OwnedTensor {
 }
 
 impl OwnedTensor {
-    fn view(&self) -> Tensor<'_> {
+    pub fn view(&self) -> Tensor<'_> {
         Tensor {
             ty: self.ty,
             cols: self.cols,
@@ -137,6 +137,61 @@ impl OwnedTensor {
             scale: self.scale,
             data: &self.data,
         }
+    }
+}
+
+/// The given rows, `n` of them, as one tensor: whole quantized rows where they all have one type and scale. Rows of
+/// different types (a file may quantize the gate unlike the queries) become Q8_0, or F32 where 32 does not divide them.
+fn gather<'t>(rows: impl Iterator<Item = (&'t Tensor<'t>, usize)>, n: usize) -> OwnedTensor {
+    let rows: Vec<_> = rows.collect();
+    assert_eq!(rows.len(), n);
+    let t0 = rows[0].0;
+    let cols = t0.cols;
+    let same = rows
+        .iter()
+        .all(|(t, _)| t.ty == t0.ty && t.scale == t0.scale);
+    let ty = match (same, cols % 32) {
+        (true, _) => t0.ty,
+        (false, 0) => GgmlType::Q8_0,
+        _ => GgmlType::F32,
+    };
+    let rb = ty.row_bytes(cols as u64);
+    let mut data = vec![0u8; n * rb];
+    data.par_chunks_mut(rb)
+        .zip(&rows)
+        .for_each_init(Vec::new, |buf, (o, &(t, r))| {
+            if same {
+                o.copy_from_slice(&t.data[r * rb..(r + 1) * rb]);
+                return;
+            }
+            buf.resize(cols, 0f32);
+            t.row(r, buf);
+            if ty == GgmlType::F32 {
+                for (o, v) in o.chunks_exact_mut(4).zip(buf.iter()) {
+                    o.copy_from_slice(&v.to_le_bytes());
+                }
+                return;
+            }
+            // Q8_0: an f16 scale, then 32 int8 values a block.
+            for (o, v) in o.chunks_exact_mut(34).zip(buf.chunks_exact(32)) {
+                let d = half::f16::from_f32(v.iter().fold(0f32, |a, x| a.max(x.abs())) / 127.0);
+                o[..2].copy_from_slice(&d.to_le_bytes());
+                let inv = if d.to_f32() > 0.0 {
+                    1.0 / d.to_f32()
+                } else {
+                    0.0
+                };
+                for (o, x) in o[2..].iter_mut().zip(v) {
+                    *o = (x * inv).round().clamp(-127.0, 127.0) as i8 as u8;
+                }
+            }
+        });
+    OwnedTensor {
+        ty,
+        cols,
+        rows: n,
+        scale: if same { t0.scale } else { 1.0 },
+        data: data.into_boxed_slice(),
     }
 }
 
@@ -518,6 +573,93 @@ impl<'a> Weights<'a> {
             data: owner_g.bytes(t),
             scale,
         })
+    }
+
+    /// Muse Glimmer's attention tensors as the main engine reads them, or None where the file's tensor serves as it is.
+    /// `attn_q` gets each head's gate rows after its query rows (`Arch::q_gate`). In the layers with RoPE, whose pairs
+    /// are neighbours (2i, 2i + 1) in the file, the rows of a query or key head and its norm go to the order
+    /// (i, i + n / 2) that the kernels rotate; dot products of queries and keys do not see the order. Built on each
+    /// call, so that a GPU load keeps no copy in RAM.
+    pub fn repacked(
+        &self,
+        c: &ModelConfig,
+        il: usize,
+        suffix: &str,
+    ) -> anyhow::Result<Option<OwnedTensor>> {
+        if !c.sandwich {
+            return Ok(None);
+        }
+        let hd = c.head_dim;
+        let rope = c.rope_layer[il];
+        // Where row i of a head comes from.
+        let from = |i: usize| match (rope, i < hd / 2) {
+            (false, _) => i,
+            (true, true) => 2 * i,
+            (true, false) => 2 * (i - hd / 2) + 1,
+        };
+        let file = |s: &str| self.file_tensor(&format!("blk.{il}.{s}"));
+        match suffix {
+            "attn_q_norm.weight" | "attn_k_norm.weight" if rope => {
+                let t = file(suffix)?;
+                let v = t.to_f32();
+                anyhow::ensure!(v.len() == hd, "blk.{il}.{suffix}: {} values", v.len());
+                let data: Vec<u8> = (0..hd).flat_map(|i| v[from(i)].to_le_bytes()).collect();
+                Ok(Some(OwnedTensor {
+                    ty: GgmlType::F32,
+                    cols: hd,
+                    rows: 1,
+                    scale: 1.0,
+                    data: data.into_boxed_slice(),
+                }))
+            }
+            "attn_k.weight" if rope => {
+                let t = file(suffix)?;
+                anyhow::ensure!(
+                    t.rows == c.n_head_kv * hd,
+                    "blk.{il}.{suffix}: {} rows",
+                    t.rows
+                );
+                let rows = (0..t.rows).map(|r| (&t, r / hd * hd + from(r % hd)));
+                Ok(Some(gather(rows, t.rows)))
+            }
+            "attn_q.weight" => {
+                let (q, g) = (file(suffix)?, file("attn_gate.weight")?);
+                let n = c.n_head * hd;
+                anyhow::ensure!(
+                    (q.rows, g.rows, g.cols) == (n, n, q.cols),
+                    "blk.{il}: attn_q {}x{}, attn_gate {}x{}, expected {n} rows each",
+                    q.rows,
+                    q.cols,
+                    g.rows,
+                    g.cols
+                );
+                let (q, g) = (&q, &g);
+                let rows = (0..c.n_head).flat_map(|h| {
+                    (0..hd)
+                        .map(move |i| (q, h * hd + from(i)))
+                        .chain((0..hd).map(move |i| (g, h * hd + i)))
+                });
+                Ok(Some(gather(rows, 2 * n)))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Keeps every `repacked` tensor in RAM, for the CPU reference of `Model` (tests).
+    pub fn repack_all(&mut self, c: &ModelConfig) -> anyhow::Result<()> {
+        for il in 0..c.n_layer {
+            for s in [
+                "attn_q.weight",
+                "attn_k.weight",
+                "attn_q_norm.weight",
+                "attn_k_norm.weight",
+            ] {
+                if let Some(t) = self.repacked(c, il, s)? {
+                    self.owned.insert(format!("blk.{il}.{s}"), t);
+                }
+            }
+        }
+        Ok(())
     }
 
     pub fn layer(&self, il: usize, suffix: &str) -> anyhow::Result<Tensor<'_>> {

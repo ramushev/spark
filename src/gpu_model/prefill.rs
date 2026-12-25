@@ -185,6 +185,10 @@ impl Scratch {
             };
             (hg, mix, mo) = (take(md), take(ne), take(ne));
             total = at;
+        } else if c.sandwich {
+            // The outputs of the attention and of the FFN, for the norm before they join x.
+            (mix, mo) = (total, total + ne * chunk);
+            total += 2 * ne * chunk;
         }
         let n_tiles = 3 * (chunk * k / GEMM_BM + 2 * c.n_expert);
         Ok(Scratch {
@@ -341,7 +345,9 @@ impl GpuModel<'_> {
         }
         let h = s.dense_head(h, 1)?;
         g.gemv(s.output.as_ref().unwrap(), h, s.logits.addr())?;
-        g.get::<f32>(&s.logits, 0, s.m.cfg.n_vocab)
+        let mut logits = g.get::<f32>(&s.logits, 0, s.m.cfg.n_vocab)?;
+        s.m.cfg.finish_logits(&mut logits);
+        Ok(logits)
     }
 
     /// Image rows of a prompt in one batched forward, up to a chunk. Returns how many rows it ran: 0 when this model
@@ -897,10 +903,11 @@ impl GpuModel<'_> {
                 step += 8;
                 rope += 8;
             }
-            // Hyper-connections / mHC: mixer and FFN outputs go to "mix" and "mo", then into the streams.
+            // Hyper-connections / mHC: mixer and FFN outputs go to "mix" and "mo", then into the streams. With output
+            // norms (Muse Glimmer) they go there too, and join x once normed.
             // A batched step (`rows`) may take the decode GEMM; one request keeps the prefill GEMM's bits.
             let bf = if rows.is_some() { BATCHED } else { 0 };
-            let (mx, mact) = if c.hc_n > 0 || ly.mhc.is_some() {
+            let (mx, mact) = if c.hc_n > 0 || ly.mhc.is_some() || ly.out_norms.is_some() {
                 (at(l.mix), 0)
             } else {
                 (x, 2)
@@ -1328,6 +1335,17 @@ impl GpuModel<'_> {
                     g.gemm_dense(o, t, rot(at(l.d), nh * hd, 0, t)?, nh * hd, mx, ne, mact)?;
                 }
             }
+            let join = |y: u64, w: &GpuTensor| -> anyhow::Result<()> {
+                g.rms_norm(y, ne, w.ptr, y, ne, ne, t, crate::muse::POST_EPS)?;
+                g.add(x, y, t * ne)
+            };
+            if let Some([w, _]) = &ly.out_norms {
+                join(mx, w)?;
+            }
+            let (fy, fact) = match &ly.out_norms {
+                Some(_) => (at(l.mo), 0),
+                None => (x, 2),
+            };
             probe(&mut tr, "| mixer", &pf.slab, x, d, t)?;
             if let Some((_, mhc_a, mhc_f)) = &ly.mhc {
                 let s = c.mhc_streams;
@@ -1402,12 +1420,16 @@ impl GpuModel<'_> {
                             g.dtod(&pf.slab, 4 * l.mo, &pf.slab, 0, 4 * t * ne)?;
                         }
                     } else {
-                        g.gemm_dense(down, t, at(l.ge), c.n_ff, x, ne, 2 | bf)?;
+                        g.gemm_dense(down, t, at(l.ge), c.n_ff, fy, ne, fact | bf)?;
+                        if let Some([_, w]) = &ly.out_norms {
+                            join(fy, w)?;
+                        }
                     }
                 }
                 Ffn::Split { gate, up, down } => {
                     // The GPU part, then the CPU part (`dense_split`) copied into the staging buffer one matrix at a
-                    // time. Inner rows cut.. go to "ge" after the GPU's; both down products add into x.
+                    // time. Inner rows cut.. go to "ge" after the GPU's; both down products add up in x, or
+                    // in "mo" when the sum is normed first.
                     let sp = self.split.as_ref().unwrap();
                     let part = sp.cpu[il].as_ref().unwrap();
                     let stage = sp.stage.as_ref().unwrap();
@@ -1424,9 +1446,12 @@ impl GpuModel<'_> {
                     g.gemm_dense(&gc, t, hm, ne, ge_cpu, nf, SAME_X | bf)?;
                     let uc = staged(&dense_split::rows(&mat("ffn_up.weight")?, cut, nf))?;
                     g.gemm_dense(&uc, t, hm, ne, ge_cpu, nf, 1 | SAME_X | bf)?;
-                    g.gemm_dense(down, t, ge, nf, x, ne, 2 | bf)?;
+                    g.gemm_dense(down, t, ge, nf, fy, ne, fact | bf)?;
                     let dc = staged(&part.down())?;
-                    g.gemm_dense(&dc, t, ge_cpu, nf, x, ne, 2 | bf)?;
+                    g.gemm_dense(&dc, t, ge_cpu, nf, fy, ne, 2 | bf)?;
+                    if let Some([_, w]) = &ly.out_norms {
+                        join(fy, w)?;
+                    }
                 }
                 Ffn::Pending => unreachable!("a dense FFN left pending after the load"),
                 Ffn::Moe { router, shared } => {

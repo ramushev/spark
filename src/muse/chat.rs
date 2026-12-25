@@ -1,7 +1,7 @@
 //! `spark generate|chat|serve` for Muse Glimmer. A reply is a list of messages, each `<|start|>assistant to=R`,
 //! `<|message|>`, the body and `<|eom|>`; the last one ends with `<|eot|>`. R is `self` for the reasoning, `user` for
 //! the answer, else the tool that is called. The prompt ends after `<|start|>assistant`: the model picks R itself.
-use super::forward::MuseModel;
+use super::Lm;
 use crate::{
     chat::{Hold, Json, Msg},
     gguf::Gguf,
@@ -20,8 +20,6 @@ const EOM: &str = "<|eom|>";
 const EOT: &str = "<|eot|>";
 /// Appended to a prompt whose reply is the answer alone.
 const TO_USER: &str = " to=user<|message|>";
-
-pub use crate::gemma4::gpu_defaults;
 
 /// Runtime options of `generate`, `chat` and `serve`.
 #[derive(Clone, Debug)]
@@ -289,7 +287,7 @@ struct Limits<'a> {
 /// Decodes a reply that starts in `part` and hands its text to `piece` (see `Channels::push`), which returns false to
 /// stop. Returns the number of tokens and whether the reply ended by itself or on a stop string.
 fn decode(
-    m: &mut MuseModel,
+    m: &mut dyn Lm,
     tok: &Tokenizer,
     mut logits: Vec<f32>,
     smp: &mut Sampler,
@@ -339,15 +337,15 @@ fn decode(
         logits = if lim.thinking > 0
             && thought >= lim.thinking
             && ch.part == Some(Part::Think)
-            && m.toks.len() + to_answer.len() + 1 < m.cfg.n_ctx
+            && m.cached().len() + to_answer.len() + 1 < m.n_ctx()
         {
             ch.enter(Some(Part::Text));
-            m.prefill(&[&[next], &to_answer[..]].concat())
+            m.prefill(&[&[next], &to_answer[..]].concat())?
         } else {
-            m.step(next)
+            m.step(next)?
         };
         // The forced header takes context too.
-        if m.toks.len() >= m.cfg.n_ctx {
+        if m.cached().len() >= m.n_ctx() {
             break;
         }
     }
@@ -358,18 +356,22 @@ fn decode(
 }
 
 /// `spark generate`: the prompt as it is, no template.
-pub fn generate(g: &Gguf, prompt: &str, n: usize, opts: MuseOpts) -> anyhow::Result<()> {
-    gpu_defaults();
+pub fn generate(
+    m: &mut dyn Lm,
+    g: &Gguf,
+    prompt: &str,
+    n: usize,
+    opts: MuseOpts,
+) -> anyhow::Result<()> {
     let tok = Tokenizer::from_gguf(g)?;
-    let mut m = MuseModel::new(g)?;
     let ids = tok.encode_special(prompt, true)?;
-    let max_ctx = m.cfg.n_ctx;
+    let max_ctx = m.n_ctx();
     ensure!(
         !ids.is_empty() && ids.len() < max_ctx,
         "{}",
         crate::serve::too_long(ids.len(), max_ctx)
     );
-    let logits = m.prefill(&ids);
+    let logits = m.prefill(&ids)?;
     let mut smp = opts.sampler;
     let lim = Limits {
         tokens: n.min(max_ctx - ids.len()),
@@ -378,7 +380,7 @@ pub fn generate(g: &Gguf, prompt: &str, n: usize, opts: MuseOpts) -> anyhow::Res
     };
     // A templated prompt ends inside a header, any other one in plain text.
     let part = (!prompt.ends_with(&format!("{START}assistant"))).then_some(Part::Text);
-    decode(&mut m, &tok, logits, &mut smp, lim, part, |_, _, s| {
+    decode(m, &tok, logits, &mut smp, lim, part, |_, _, s| {
         print!("{s}");
         std::io::stdout().flush().is_ok()
     })?;
@@ -386,11 +388,15 @@ pub fn generate(g: &Gguf, prompt: &str, n: usize, opts: MuseOpts) -> anyhow::Res
     Ok(())
 }
 
-pub fn chat(g: &Gguf, system: Option<String>, n: usize, opts: MuseOpts) -> anyhow::Result<()> {
-    gpu_defaults();
+pub fn chat(
+    m: &mut dyn Lm,
+    g: &Gguf,
+    system: Option<String>,
+    n: usize,
+    opts: MuseOpts,
+) -> anyhow::Result<()> {
     let tok = Tokenizer::from_gguf(g)?;
-    let mut m = MuseModel::new(g)?;
-    let max_ctx = m.cfg.n_ctx;
+    let max_ctx = m.n_ctx();
     let strength = parse_strength(None, opts.think_default)?;
     let stdin = std::io::stdin();
     loop {
@@ -405,7 +411,7 @@ pub fn chat(g: &Gguf, system: Option<String>, n: usize, opts: MuseOpts) -> anyho
             continue;
         }
         // The cache holds the last reply up to its end token.
-        let first = m.toks.is_empty();
+        let first = m.cached().is_empty();
         let mut text = if first {
             let msgs: Vec<Msg> = system
                 .iter()
@@ -420,13 +426,13 @@ pub fn chat(g: &Gguf, system: Option<String>, n: usize, opts: MuseOpts) -> anyho
             text += TO_USER;
         }
         let ids = tok.encode_special(&text, first)?;
-        if m.toks.len() + ids.len() >= max_ctx {
+        if m.cached().len() + ids.len() >= max_ctx {
             println!("context is full ({max_ctx} tokens); restart the chat");
             break;
         }
-        let logits = m.prefill(&ids);
+        let logits = m.prefill(&ids)?;
         let lim = Limits {
-            tokens: n.min(max_ctx - m.toks.len()),
+            tokens: n.min(max_ctx - m.cached().len()),
             thinking: opts.thinking_budget,
             stops: &[],
         };
@@ -438,7 +444,7 @@ pub fn chat(g: &Gguf, system: Option<String>, n: usize, opts: MuseOpts) -> anyho
         };
         let mut last = Part::Text;
         let mut smp = opts.sampler.clone();
-        decode(&mut m, &tok, logits, &mut smp, lim, part, |p, _, s| {
+        decode(m, &tok, logits, &mut smp, lim, part, |p, _, s| {
             if p != last {
                 print!(
                     "{}",
@@ -461,19 +467,18 @@ pub fn chat(g: &Gguf, system: Option<String>, n: usize, opts: MuseOpts) -> anyho
 /// The chat of `spark serve` (see `serve::Own`): one request at a time, JSON or SSE. Reasoning arrives as
 /// `reasoning_content`. A prompt that leaves the cached tokens goes on from the last one they share.
 pub fn serve<'a>(
-    g: &'a Gguf,
+    mut m: Box<dyn Lm + 'a>,
     tok: &'a Tokenizer,
     name: &'a str,
     opts: MuseOpts,
 ) -> anyhow::Result<crate::serve::Own<'a>> {
     use serde_json::json;
-    gpu_defaults();
-    let mut m = MuseModel::new(g)?;
     crate::serve::warm_up(tok, |ids| {
-        m.prefill(ids);
-        m.reset();
+        if let Err(e) = m.prefill(ids).and_then(|_| m.reset()) {
+            crate::say!("warm-up: {e:#}");
+        }
     })?;
-    let max_ctx = m.cfg.n_ctx;
+    let max_ctx = m.n_ctx();
     Ok(Box::new(
         move |c: &mut std::net::TcpStream,
               q: &crate::serve::ChatRequest,
@@ -517,8 +522,8 @@ pub fn serve<'a>(
             if q.stream && !q.head_sent {
                 let _ = write!(c, "{}", crate::serve::sse_head(c));
             }
-            let keep = m.reuse(&ids);
-            let logits = crate::serve::alive(c, q.stream, || m.prefill(&ids[keep..]));
+            let keep = m.reuse(&ids)?;
+            let logits = crate::serve::alive(c, q.stream, || m.prefill(&ids[keep..]))?;
             let prefill_s = t.elapsed().as_secs_f64();
             if let Some(trace) = trace {
                 trace.generating();
@@ -535,7 +540,7 @@ pub fn serve<'a>(
             };
             let part = answer.then_some(Part::Text);
             let (count, ended) =
-                decode(&mut m, tok, logits, &mut smp, lim, part, |p, first, s| {
+                decode(&mut *m, tok, logits, &mut smp, lim, part, |p, first, s| {
                     let key = match p {
                         Part::Call if tools => {
                             if first {

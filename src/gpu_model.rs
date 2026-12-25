@@ -249,6 +249,8 @@ struct MhcRouter {
 struct Layer {
     attn_norm: Option<GpuTensor>,
     post_norm: Option<GpuTensor>,
+    /// Muse Glimmer (`ModelConfig::sandwich`): the norms of the attention's and of the FFN's output.
+    out_norms: Option<[GpuTensor; 2]>,
     hc: Option<[HcRead; 2]>,
     mhc: Option<(u8, MhcRouter, MhcRouter)>,
     ple: Option<Ple>,
@@ -1102,6 +1104,13 @@ impl<'a> GpuModel<'a> {
             lt_cache.borrow_mut().insert((p, s.to_string()), gt.clone());
             Ok(gt)
         };
+        // An attention tensor, in the layout the kernels read (`Weights::repacked`).
+        let at = |il: usize, s: &str| -> anyhow::Result<GpuTensor> {
+            match m.w.repacked(c, il, s)? {
+                Some(t) => gpu.upload(&t.view()),
+                None => lt(il, s),
+            }
+        };
         let mhc_rows = chunk.min(ctx).max(TMAX);
         let mhc_cache = std::cell::RefCell::new(HashMap::<(usize, String), MhcRouter>::new());
         let mhc_load = |il: usize, prefix: &str| -> anyhow::Result<MhcRouter> {
@@ -1263,11 +1272,11 @@ impl<'a> GpuModel<'a> {
                 }
             } else {
                 Mixer::Attn {
-                    q: lt(il, "attn_q.weight")?,
-                    k: lt(il, "attn_k.weight")?,
+                    q: at(il, "attn_q.weight")?,
+                    k: at(il, "attn_k.weight")?,
                     v: lt(il, "attn_v.weight")?,
-                    qn: lt(il, "attn_q_norm.weight")?,
-                    kn: lt(il, "attn_k_norm.weight")?,
+                    qn: at(il, "attn_q_norm.weight")?,
+                    kn: at(il, "attn_k_norm.weight")?,
                     o: lt(il, "attn_output.weight")?,
                     sink: if c.attn_sinks {
                         Some(lt(il, "attn_sinks.weight")?)
@@ -1358,12 +1367,28 @@ impl<'a> GpuModel<'a> {
             } else {
                 (
                     Some(lt(il, "attn_norm.weight")?),
-                    Some(lt(il, "post_attention_norm.weight")?),
+                    Some(lt(
+                        il,
+                        if c.sandwich {
+                            "ffn_norm.weight"
+                        } else {
+                            "post_attention_norm.weight"
+                        },
+                    )?),
                 )
+            };
+            let out_norms = if c.sandwich {
+                Some([
+                    lt(il, "post_attention_norm.weight")?,
+                    lt(il, "post_ffw_norm.weight")?,
+                ])
+            } else {
+                None
             };
             Ok(Layer {
                 attn_norm,
                 post_norm,
+                out_norms,
                 hc,
                 mhc,
                 ple,
@@ -1545,6 +1570,7 @@ impl<'a> GpuModel<'a> {
                 let layer = Layer {
                     attn_norm: None,
                     post_norm: Some(lt(il, "post_attention_norm.weight")?),
+                    out_norms: None,
                     hc: None,
                     mhc: None,
                     ple: None,
@@ -1835,6 +1861,7 @@ impl<'a> GpuModel<'a> {
             && layers.iter().enumerate().all(|(il, l)| {
                 l.attn_norm.is_some()
                     && l.post_norm.is_some()
+                    && l.out_norms.is_none()
                     && l.mhc.is_none()
                     && l.ple.is_none()
                     && c.rope_layer.get(range.start + il).copied().unwrap_or(true)
@@ -2624,6 +2651,7 @@ impl<'a> GpuModel<'a> {
         if t.finish(1, gq_min(self.pos, 1), None)? {
             logits = t.gpu.get::<f32>(&t.logits, 0, self.m.cfg.n_vocab)?;
         }
+        self.m.cfg.finish_logits(&mut logits);
         self.after_forward(1)?;
         Ok(logits)
     }
@@ -2837,7 +2865,9 @@ impl<'a> GpuModel<'a> {
                     Ok((
                         t_ as u32,
                         if want {
-                            g.get::<f32>(&t.logits, r * nvoc, nvoc)?
+                            let mut l = g.get::<f32>(&t.logits, r * nvoc, nvoc)?;
+                            t.m.cfg.finish_logits(&mut l);
+                            l
                         } else {
                             vec![]
                         },
@@ -3035,6 +3065,7 @@ impl<'a> GpuModel<'a> {
         if t.finish(1, gq_min(self.pos, 1), None)? {
             logits = t.gpu.get::<f32>(&t.logits, 0, self.m.cfg.n_vocab)?;
         }
+        self.m.cfg.finish_logits(&mut logits);
         let t3 = prof.then(std::time::Instant::now);
         self.after_forward(1)?;
         if let (Some(t0), Some(t1), Some(t2), Some(t3)) = (t0, t1, t2, t3) {
@@ -3067,6 +3098,7 @@ impl<'a> GpuModel<'a> {
         if t.finish(tokens.len(), gq_min(self.pos, tokens.len()), None)? {
             logits = t.gpu.get::<f32>(&t.logits, 0, tokens.len() * nvoc)?;
         }
+        self.m.cfg.finish_logits(&mut logits);
         self.after_forward(tokens.len())?;
         Ok(logits.chunks(nvoc).map(|c| c.to_vec()).collect())
     }
@@ -3758,6 +3790,21 @@ impl<'a> GpuModel<'a> {
             n.rollback(start, keep)?;
         }
         Ok(())
+    }
+
+    /// Goes back to the first `n` tokens of the sequence, for a model whose only state is the KV cache: the rows after
+    /// them are overwritten by the next tokens.
+    pub fn rewind(&mut self, n: usize) -> anyhow::Result<()> {
+        ensure!(
+            n <= self.pos && !self.has_delta() && self.mtp.is_none() && self.dflash.is_none(),
+            "rewind to {n} of {} tokens",
+            self.pos
+        );
+        self.pos = n;
+        match self.next.as_mut() {
+            Some(p) => p.rewind(n),
+            None => Ok(()),
+        }
     }
 
     /// Keep the first `keep` tokens (`1 <= keep < toks.len()`) of a `verify` that started at `start`.
@@ -6692,6 +6739,10 @@ impl<'a> GpuModel<'a> {
                     }
                 }
             }
+            if let Some([w, _]) = &l.out_norms {
+                let mix = p("mix");
+                g.rms_norm(mix, ne, w.ptr, mix, ne, ne, nt, crate::muse::POST_EPS)?;
+            }
             let post_hq = match &l.ffn {
                 _ if dense.is_some() => 0,
                 Ffn::Dense { down, .. } | Ffn::Split { down, .. }
@@ -6788,6 +6839,10 @@ impl<'a> GpuModel<'a> {
                         }
                         return Ok(0);
                     }
+                    if let Some([_, w]) = &l.out_norms {
+                        let ye = p("ye");
+                        g.rms_norm(ye, ne, w.ptr, ye, ne, ne, nt, crate::muse::POST_EPS)?;
+                    }
                     return Ok(p("ye"));
                 }
                 Ffn::Split { gate, up, down } => {
@@ -6835,6 +6890,27 @@ impl<'a> GpuModel<'a> {
                             let q = sw(down.ty, "ge", "ue", cut, nt, "ffq")?;
                             g.gemvq(down, p("ge"), cut, q, p("ye"), ne, nt)?;
                         }
+                    }
+                    if let Some([_, w_out]) = &l.out_norms {
+                        // The norm reads the sum of both parts: ye += the CPU part. The one routed expert has weight 0,
+                        // so "mix" in its place is not read.
+                        let ye = p("ye");
+                        g.moe_combine(
+                            ye,
+                            p("mix"),
+                            p("wh"),
+                            1,
+                            0,
+                            0,
+                            mb,
+                            w.layout.y,
+                            step,
+                            slots,
+                            ne,
+                            nt,
+                        )?;
+                        g.rms_norm(ye, ne, w_out.ptr, ye, ne, ne, nt, crate::muse::POST_EPS)?;
+                        return Ok(ye);
                     }
                     // x += the GPU part ("ye", in the shared expert's place) and the CPU part once the worker answers.
                     g.moe_combine(

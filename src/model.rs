@@ -353,13 +353,14 @@ impl<'a> Model<'a> {
                 )
             }
         };
-        for (x, m) in xs.iter_mut().zip(&mix) {
-            for (a, b) in x.iter_mut().zip(m) {
+        for (x, m) in xs.iter_mut().zip(mix) {
+            let m = self.out_norm(il, "post_attention_norm.weight", m);
+            for (a, b) in x.iter_mut().zip(&m) {
                 *a += b;
             }
         }
-        let hs = norm("post_attention_norm.weight", xs);
-        let ffn = if c.is_moe_layer(il) {
+        let hs = norm(self.ffn_norm(), xs);
+        let ffn: Vec<Vec<f32>> = if c.is_moe_layer(il) {
             hs.iter().map(|h| self.moe(il, h)).collect()
         } else {
             // `dense_ffn`: gate and up on the (rotated) input, then down on the (rotated) SwiGLU.
@@ -376,8 +377,9 @@ impl<'a> Model<'a> {
             }
             self.mm(&self.t(il, "ffn_down.weight"), &rot(&a), &OnceCell::new())
         };
-        for (x, f) in xs.iter_mut().zip(&ffn) {
-            for (a, b) in x.iter_mut().zip(f) {
+        for (x, f) in xs.iter_mut().zip(ffn) {
+            let f = self.out_norm(il, "post_ffw_norm.weight", f);
+            for (a, b) in x.iter_mut().zip(&f) {
                 *a += b;
             }
         }
@@ -891,7 +893,30 @@ impl<'a> Model<'a> {
         if let Some(r) = self.cfg.hadamard.as_ref().filter(|r| r.dense) {
             r.unrotate(&mut x);
         }
+        if self.cfg.sandwich {
+            let e = x.clone();
+            crate::deepseek::ops::rms_norm(&e, self.cfg.eps, &mut x);
+        }
         x
+    }
+
+    /// Muse Glimmer's norm of a block's output (`ModelConfig::sandwich`); the output as it is for the others.
+    fn out_norm(&self, il: usize, name: &str, y: Vec<f32>) -> Vec<f32> {
+        if !self.cfg.sandwich {
+            return y;
+        }
+        let mut o = vec![0f32; y.len()];
+        ops::rms_norm(&y, &self.f(il, name), crate::muse::POST_EPS, &mut o);
+        o
+    }
+
+    /// The norm before the FFN.
+    fn ffn_norm(&self) -> &'static str {
+        if self.cfg.sandwich {
+            "ffn_norm.weight"
+        } else {
+            "post_attention_norm.weight"
+        }
     }
 
     /// Run one token; returns logits over the vocabulary.
@@ -1276,15 +1301,17 @@ impl<'a> Model<'a> {
             LayerState::Recurrent { conv, s } => self.deltanet(il, &h, conv, s),
             LayerState::Attn { k, v, ik } => self.attention(il, &h, k, v, ik, pos, rope_pos),
         };
+        let mix = self.out_norm(il, "post_attention_norm.weight", mix);
         for (a, b) in x.iter_mut().zip(&mix) {
             *a += b;
         }
-        ops::rms_norm(x, &self.f(il, "post_attention_norm.weight"), c.eps, &mut h);
+        ops::rms_norm(x, &self.f(il, self.ffn_norm()), c.eps, &mut h);
         let ffn = if c.is_moe_layer(il) {
             self.moe(il, &h)
         } else {
             self.dense_ffn(il, &h)
         };
+        let ffn = self.out_norm(il, "post_ffw_norm.weight", ffn);
         for (a, b) in x.iter_mut().zip(&ffn) {
             *a += b;
         }
@@ -1299,7 +1326,9 @@ impl<'a> Model<'a> {
             .get("output.weight")
             .or_else(|_| self.w.get("token_embd.weight"))
             .unwrap();
-        self.mv(&head, &self.dense_rot(&h))
+        let mut logits = self.mv(&head, &self.dense_rot(&h));
+        self.cfg.finish_logits(&mut logits);
+        logits
     }
 
     /// The input of a matrix of a rotated dense file (`config::Hadamard::dense`) as that matrix reads it.

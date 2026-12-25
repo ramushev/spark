@@ -3,11 +3,35 @@
 //! Mirrors llama.cpp `src/models/muse-glimmer.cpp`.
 pub mod chat;
 pub mod forward;
+pub mod gpu;
 
 use crate::gguf::{Gguf, Value};
 use anyhow::{Context, ensure};
 
 pub const ARCH: &str = "muse-glimmer";
+
+/// Epsilon of the norms after attention and after the FFN; the others use the file's.
+pub const POST_EPS: f32 = 1e-8;
+
+/// A Muse model that holds one sequence: `forward::MuseModel` on the CPU, `gpu::MuseGpu` on the main GPU engine.
+pub trait Lm {
+    /// Prompt plus reply limit.
+    fn n_ctx(&self) -> usize;
+    /// The tokens in the K/V cache.
+    fn cached(&self) -> &[u32];
+    fn reset(&mut self) -> anyhow::Result<()>;
+    /// Makes the cache a proper prefix of `ids` and returns its length.
+    fn reuse(&mut self, ids: &[u32]) -> anyhow::Result<usize>;
+    /// Feeds tokens; the logits after the last one.
+    fn prefill(&mut self, ids: &[u32]) -> anyhow::Result<Vec<f32>>;
+    fn step(&mut self, id: u32) -> anyhow::Result<Vec<f32>>;
+}
+
+/// How many cached tokens `ids` starts with, short of all of `ids`: its last token is fed again for the logits.
+fn shared_prefix(cached: &[u32], ids: &[u32]) -> usize {
+    let same = cached.iter().zip(ids).take_while(|(a, b)| a == b).count();
+    same.min(ids.len().saturating_sub(1))
+}
 
 #[derive(Debug, Clone)]
 pub struct MuseConfig {

@@ -1,7 +1,12 @@
 //! Muse Glimmer (`muse-glimmer`) on a tiny synthetic GGUF: the forward against a plain f64 reference written from
 //! llama.cpp `src/models/muse-glimmer.cpp` (whole sequence, no cache), and every way of feeding the same tokens
 //! (chunks, single tokens, after a rewind) against each other. `SPARK_MUSE_MODEL` adds a real file.
-use spark::{gguf::Gguf, muse::forward::MuseModel, tokenizer::Tokenizer};
+use spark::{
+    gguf::Gguf,
+    model::{Model, State},
+    muse::forward::MuseModel,
+    tokenizer::Tokenizer,
+};
 use std::collections::HashMap;
 
 const LAYERS: usize = 4;
@@ -273,6 +278,33 @@ fn forward_matches_the_reference_however_it_is_fed() {
     // The same prompt again still has a token to feed.
     let again = m.toks.clone();
     assert_eq!(m.reuse(&again), again.len() - 1);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The main engine's view of the file, which the GPU runs: gate rows beside the query rows, RoPE pairs in its order,
+/// the norms around each block, the logit scale and cap.
+#[test]
+fn the_main_engine_reads_the_same_model() {
+    let dir = std::env::temp_dir().join(format!("spark_muse_main_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tiny.gguf");
+    let w = build(&path);
+    let toks: Vec<u32> = (0..30).map(|i| (i * 13 + 5) % VOCAB as u32).collect();
+    let want = reference(&w, &toks);
+    let g = Gguf::open(&path).unwrap();
+    let mut m = Model::load(&g).unwrap();
+    assert!(m.cfg.sandwich && m.cfg.q_gate);
+    assert_eq!(m.cfg.swa, [true, true, true, false]);
+    assert_eq!(m.cfg.rope_layer, m.cfg.swa);
+    let cfg = m.cfg.clone();
+    m.w.repack_all(&cfg).unwrap();
+    let mut st = State::new(&cfg);
+    for (i, &t) in toks.iter().enumerate() {
+        close(&m.step(&mut st, t), &want[i], &format!("step {i}"));
+    }
+    let mut st = State::new(&cfg);
+    let got = m.prefill(&mut st, &toks, &mut |_| ());
+    close(&got, &want[29], "prefill");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

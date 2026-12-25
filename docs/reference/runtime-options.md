@@ -562,6 +562,8 @@ short partway through the load, the layers left are split (`N of M layers whole`
 - `SPARK_DENSE_SPLIT=0` turns the split off. `SPARK_DENSE_GPU_MB=N` gives the FFN weights and the staging buffer N MB
   of VRAM instead of what the load leaves free; below the FFN's size it forces a split. `tests/dense_split.rs`
   compares a forced split with the whole FFN in VRAM on the dense GGUF in `SPARK_DENSE_MODEL`.
+- Muse Glimmer splits the same way, without `--gpu`. `tests/muse_gpu.rs` compares it whole and split with the CPU
+  forward on a small model it makes itself.
 
 Speed on real hardware has not been recorded yet.
 

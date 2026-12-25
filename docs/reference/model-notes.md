@@ -34,7 +34,7 @@ The engine picks the code path from `general.architecture` in the file.
 | [GigaChat 4](#gigachat-4-37b-a4b-q4_k_m-23-gb) | `gigachat4` | own forward, matvecs, attention and expert cache on the card, MTP drafts, greedy only |
 | [Inkling 2 Mini](#inkling-2-mini-iq4_nl-176-gb) | `inkling2_loop`, `inkling2` | own forward, matvecs and expert cache on CUDA or Vulkan |
 | Raon-1 mini | `raon1` | own forward (4-stream Raon-mHC, 18 RDA + 7 gated NoPE MLA, SiTU-GLU MoE, effort steering), matvecs on CUDA or Vulkan |
-| Muse Glimmer | `muse-glimmer` | own forward, matvecs and prompt attention on the card, one token's attention on the CPU; text only, no DFlash drafts |
+| Muse Glimmer | `muse-glimmer` | GPU forward of the main engine when a GPU opens (no `--gpu` needed), its FFN [split between VRAM and RAM](runtime-options.md#dense-split) when it does not fit; CPU without one; its own chat format, one request at a time; text only, no DFlash drafts |
 
 The models with their own forward open the GPU by themselves (no `--gpu` flag) and load from the chat page of one
 server like the others. `spark calibrate` measures their prefill chunk too (DeepSeek calibration currently exposes no chunk search);

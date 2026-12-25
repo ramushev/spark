@@ -9,7 +9,8 @@
   it in a chat. `/v1/models` marks the loaded model with `loaded`.
 - A `--no-auth` server accepts `host.docker.internal`, the name containers use for this machine, as a local host name.
 - Muse Glimmer (`muse-glimmer`) runs with `chat`, `generate`, `serve`, `score` and `bench`: text, tool calls and the
-  reasoning levels low, medium, high and xhigh. Its image projector and DFlash drafter are not supported yet.
+  reasoning levels low, medium, high and xhigh. It runs on the main GPU engine, and a file larger than VRAM is split
+  between VRAM and RAM as the other dense models are. Its image projector and DFlash drafter are not supported yet.
 - **RAM reserve** in Settings next to the VRAM reserve (`--ram-margin`, also `ram_margin` and `max_ram` in the
   `/api/load` options). The reserve now also decides whether the model file is read into RAM ahead of use, holds
   Spark's working set under the RAM cap on Windows, and the VRAM reserve applies to every model family.
