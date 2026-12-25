@@ -67,7 +67,7 @@ pub fn parse(text: &str) -> anyhow::Result<Vec<(String, Spec)>> {
 
 /// Seconds to wait for one answer [default 120; `SPARK_MCP_TIMEOUT`]. The first start of an `npx`/`uvx` server
 /// downloads its package, so the default is long.
-fn timeout() -> Duration {
+fn default_timeout() -> Duration {
     Duration::from_secs(
         std::env::var("SPARK_MCP_TIMEOUT")
             .ok()
@@ -101,7 +101,7 @@ impl Drop for Conn {
 }
 
 impl Conn {
-    fn open(spec: &Spec) -> anyhow::Result<Conn> {
+    fn open(spec: &Spec, timeout: Duration) -> anyhow::Result<Conn> {
         let mut c = match spec {
             Spec::Stdio { command, args, env } => {
                 // Windows starts `npx`/`uvx` through their .cmd shims, which only cmd.exe resolves.
@@ -134,10 +134,9 @@ impl Conn {
                 Conn::Stdio { child, stdin, rx }
             }
             Spec::Http { url, headers } => {
-                let t = Some(timeout());
                 let agent = ureq::Agent::config_builder()
                     .timeout_connect(Some(Duration::from_secs(30)))
-                    .timeout_global(t)
+                    .timeout_global(Some(timeout))
                     .http_status_as_error(false)
                     .build()
                     .into();
@@ -149,7 +148,7 @@ impl Conn {
                 }
             }
         };
-        c.rpc(1, "initialize", json!({"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "spark", "version": env!("CARGO_PKG_VERSION")}}))?;
+        c.rpc(1, "initialize", json!({"protocolVersion": VERSION, "capabilities": {}, "clientInfo": {"name": "spark", "version": env!("CARGO_PKG_VERSION")}}), timeout)?;
         c.send(
             &json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
             None,
@@ -230,12 +229,18 @@ impl Conn {
     }
 
     /// One request and its result. Server requests that arrive meanwhile are answered (`ping`) or refused.
-    fn rpc(&mut self, id: u64, method: &str, params: Value) -> anyhow::Result<Value> {
+    fn rpc(
+        &mut self,
+        id: u64,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> anyhow::Result<Value> {
         let direct = self.send(
             &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
             Some(id),
         )?;
-        let end = std::time::Instant::now() + timeout();
+        let end = std::time::Instant::now() + timeout;
         let v = match direct {
             Some(v) => v,
             None => loop {
@@ -247,7 +252,7 @@ impl Conn {
                 {
                     Ok(l) => l,
                     Err(RecvTimeoutError::Timeout) => {
-                        bail!("no answer to {method} in {} s", timeout().as_secs())
+                        bail!("no answer to {method} in {} s", timeout.as_secs())
                     }
                     Err(RecvTimeoutError::Disconnected) => {
                         bail!("the server exited during {method}")
@@ -290,11 +295,11 @@ struct Server {
 
 impl Server {
     /// Starts the server and reads its tool list, unless it is already up.
-    fn up(&mut self) -> anyhow::Result<()> {
+    fn up(&mut self, timeout: Duration) -> anyhow::Result<()> {
         if self.conn.is_some() {
             return Ok(());
         }
-        let mut c = Conn::open(&self.spec)?;
+        let mut c = Conn::open(&self.spec, timeout)?;
         let (mut tools, mut cursor) = (Vec::new(), None::<String>);
         loop {
             self.next += 1;
@@ -302,6 +307,7 @@ impl Server {
                 self.next,
                 "tools/list",
                 cursor.map_or(json!({}), |c| json!({"cursor": c})),
+                timeout,
             )?;
             tools.extend(r["tools"].as_array().into_iter().flatten().map(|t| json!({"name": t["name"], "description": t["description"], "inputSchema": t["inputSchema"]})));
             cursor = r["nextCursor"].as_str().map(String::from);
@@ -319,6 +325,8 @@ impl Server {
 /// is kept outside that lock so finding a server never waits for a running call).
 pub struct Hub {
     path: PathBuf,
+    /// How long one answer from a server may take.
+    pub timeout: Duration,
     servers: Mutex<Vec<(String, std::sync::Arc<Mutex<Server>>)>>,
     loaded: Mutex<bool>,
     error: Mutex<Option<String>>,
@@ -328,6 +336,7 @@ impl Hub {
     pub fn new(path: PathBuf) -> Hub {
         Hub {
             path,
+            timeout: default_timeout(),
             servers: Default::default(),
             loaded: Default::default(),
             error: Default::default(),
@@ -373,7 +382,7 @@ impl Hub {
             for (_, s) in &servers {
                 sc.spawn(move || {
                     let mut s = s.lock().unwrap();
-                    s.error = s.up().err().map(|e| format!("{e:#}"));
+                    s.error = s.up(self.timeout).err().map(|e| format!("{e:#}"));
                 });
             }
         });
@@ -400,13 +409,14 @@ impl Hub {
             .map(|(_, s)| s.clone())
             .with_context(|| format!("no MCP server {server:?}"))?;
         let mut s = s.lock().unwrap();
-        s.up()?;
+        s.up(self.timeout)?;
         s.next += 1;
         let id = s.next;
         let r = s.conn.as_mut().unwrap().rpc(
             id,
             "tools/call",
             json!({"name": tool, "arguments": args}),
+            self.timeout,
         );
         let r = match r {
             Ok(r) => r,

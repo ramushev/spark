@@ -99,18 +99,21 @@ fn a_hung_call_times_out_and_the_server_restarts() {
         eprintln!("skip: no python3");
         return;
     }
-    // SAFETY: set before the hub starts any thread that reads it.
-    unsafe { std::env::set_var("SPARK_MCP_TIMEOUT", "1") };
-    let h = hub("hang");
+    let mut h = hub("hang");
+    // Only the hung call gets the short timeout: starting python3 can take longer than that on a busy machine.
+    let normal = h.timeout;
+    assert_eq!(h.list(false)["servers"][0]["error"], json!(null));
+    h.timeout = std::time::Duration::from_secs(1);
     let t = std::time::Instant::now();
     assert!(
         h.call("echo", "hang", json!({}))
             .unwrap_err()
             .to_string()
-            .contains("no answer")
+            .contains("no answer to tools/call")
     );
     assert!(t.elapsed().as_secs() < 10);
     // The stuck process was dropped; the next call starts a new one.
+    h.timeout = normal;
     assert_eq!(
         h.call("echo", "echo", json!({"text": "again"})).unwrap()["content"],
         "again\n[image]"
