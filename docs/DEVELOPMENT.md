@@ -8,7 +8,7 @@ Run these commands from the repository root with a stable Rust toolchain.
 
 ```sh
 cargo build --release --locked
-cargo test --locked
+cargo test --locked --workspace
 ```
 
 Tests with bundled fixtures cover parsing, tokenization and chat formatting. Other tests depend on a model file, a device, or an external reference tool and can return early when their prerequisites are absent. When reporting a result, record the tested backend and model files alongside the test count.
@@ -21,6 +21,7 @@ Tests with bundled fixtures cover parsing, tokenization and chat formatting. Oth
 | Check tokenizer or output agreement | Choose a fixture or reference run for the architecture being changed. [Test tools](../tools/testing) |
 | Compare throughput | Keep both builds, use the same workload, and retain the commands and raw results under `target/`. [Benchmark workflow](BENCHMARKS.md#benchmark-workflow) |
 | Verify browser changes | Run `node --test tools/testing/test_web_dashboard.cjs`. |
+| Work on the `spark pi` sandbox | `crates/pibox` is a crate of its own, also usable without Spark. Run `cargo test --locked -p pibox` and `cargo test --locked --test pi`; neither needs Docker. [Rules for its code](../crates/pibox/AGENTS.md) |
 | Work on a backend | Check its driver requirements and existing coverage before interpreting a result. [Backend guide](HARDWARE.md) |
 
 ### Qwen4 checks

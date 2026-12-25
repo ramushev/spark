@@ -58,6 +58,21 @@ spark serve --no-auth --model "model.gguf" --alias local
 For models on the main engine, these commands use the CPU by default. Add `--gpu` to request GPU
 acceleration, or run `spark interface` for guided model and device selection. Use `spark <command> --help` for flags.
 
+## Coding agent
+
+`spark pi` runs the [pi](https://github.com/earendil-works/pi) coding agent in a Docker container with your folder
+mounted, connected to Spark. It needs Docker; the first run builds the container image.
+
+```sh
+# Load a model for this session, and stop the server when pi exits.
+spark pi --model "model.gguf" --gpu .
+
+# Use a Spark server that already runs, here or on another computer.
+spark pi --url http://192.168.0.10:8080 ~/Projects/app
+```
+
+[Coding agent guide](docs/USAGE.md#coding-agent)
+
 ## HTTP API
 
 The browser and API share one server. The request below uses the `local` alias from the `spark serve`

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `spark pi` runs the pi coding agent in a Docker container, connected to a running Spark server or to one it starts for
+  the session. pibox is now part of this repository (`crates/pibox`) and still builds as a command of its own.
+  [Coding agent](docs/USAGE.md#coding-agent)
+- A `--no-auth` server accepts `host.docker.internal`, the name containers use for this machine, as a local host name.
 - Muse Glimmer (`muse-glimmer`) runs with `chat`, `generate`, `serve`, `score` and `bench`: text, tool calls and the
   reasoning levels low, medium, high and xhigh. Its image projector and DFlash drafter are not supported yet.
 - **RAM reserve** in Settings next to the VRAM reserve (`--ram-margin`, also `ram_margin` and `max_ram` in the

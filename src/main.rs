@@ -1878,6 +1878,47 @@ enum Cmd {
         #[arg(long)]
         models_dir: Option<PathBuf>,
     },
+    /// Run the pi coding agent in a Docker container with a folder mounted, connected to Spark.
+    /// Without --model or --url it uses the Spark server on 127.0.0.1:8080 if one runs there, else the providers in
+    /// pibox's config file. Spark's flags go before DIR; everything after DIR goes to pi.
+    #[command(override_usage = "spark pi [OPTIONS] [DIR] [PI ARGUMENTS]...")]
+    Pi {
+        /// Start a server with this GGUF for the session, with the engine flags below (without --ctx the
+        /// context is up to 32768 tokens), and stop it when pi exits.
+        #[arg(long, conflicts_with_all = ["url", "api_key"])]
+        model: Option<PathBuf>,
+        /// Use the Spark server at this address, such as http://192.168.0.10:8080.
+        #[arg(long)]
+        url: Option<String>,
+        /// The key of a server that needs one [default: $SPARK_API_KEY]. The agent can read it: prefer a key from the
+        /// server's --api-keys file to its admin key.
+        #[arg(long, value_name = "KEY")]
+        api_key: Option<String>,
+        /// Run a shell in the sandbox, or the command after DIR, instead of pi.
+        #[arg(long)]
+        shell: bool,
+        /// Rebuild the sandbox image, with the latest pi.
+        #[arg(long)]
+        rebuild: bool,
+        /// Allow DIR to be /, your home directory, a folder that contains it, or a system folder.
+        #[arg(long)]
+        allow_any_dir: bool,
+        /// The sandbox's config file [default: $PIBOX_CONFIG, else ~/.config/pibox/config.json].
+        #[arg(long, value_name = "FILE")]
+        config: Option<PathBuf>,
+        /// Print the container commands instead of running them. Starts no server.
+        #[arg(long)]
+        dry_run: bool,
+        #[command(flatten)]
+        engine: Box<Engine>,
+        /// The folder to work in [default: the current one], then pi's arguments.
+        #[arg(
+            value_name = "DIR",
+            trailing_var_arg = true,
+            allow_hyphen_values = true
+        )]
+        args: Vec<String>,
+    },
     /// Text generation (greedy unless --temp).
     Generate {
         #[arg(long)]
@@ -2198,6 +2239,57 @@ fn setting_source(key: &str, given: bool, calibrated: bool) -> &'static str {
     } else {
         "default"
     }
+}
+
+/// The context `spark pi` gives a model when `--ctx` is not there: `DEFAULT_CTX`, or less if the model was trained with
+/// less. The models outside the main engine use their trained context by themselves.
+fn pi_ctx(g: &Gguf) -> Option<usize> {
+    let arch = g.meta.get("general.architecture")?.as_str()?;
+    if spark::config::OWN_ARCHS.contains(&arch) {
+        return None;
+    }
+    let trained = g
+        .meta
+        .get(&format!("{arch}.context_length"))
+        .and_then(|v| v.as_u64())
+        .map_or(usize::MAX, |n| n as usize);
+    Some(spark::pi::DEFAULT_CTX.min(trained))
+}
+
+/// The flags `spark pi` passes on to the server it starts: `--model` and the engine flags given on the command line or
+/// in a preset. `ctx` stands in for a `--ctx` that was not given.
+fn pi_engine_flags(m: &clap::ArgMatches, ctx: Option<usize>) -> Vec<std::ffi::OsString> {
+    use clap::{CommandFactory, parser::ValueSource};
+    let Some((_, sm)) = m.subcommand() else {
+        return vec![];
+    };
+    let mut out = vec![];
+    let engine = Engine::augment_args(clap::Command::new("engine"));
+    let cli = Cli::command();
+    let model = cli
+        .find_subcommand("pi")
+        .and_then(|c| c.get_arguments().find(|a| a.get_id() == "model"));
+    for a in model.into_iter().chain(engine.get_arguments()) {
+        let (Some(long), id) = (a.get_long(), a.get_id().as_str()) else {
+            continue;
+        };
+        if sm.value_source(id) != Some(ValueSource::CommandLine) {
+            if id == "ctx"
+                && let Some(n) = ctx
+            {
+                out.push(format!("--ctx={n}").into());
+            }
+        } else if a.get_action().takes_values() {
+            for v in sm.get_raw(id).into_iter().flatten() {
+                let mut f = std::ffi::OsString::from(format!("--{long}="));
+                f.push(v);
+                out.push(f);
+            }
+        } else {
+            out.push(format!("--{long}").into());
+        }
+    }
+    out
 }
 
 /// The command line, with `--preset` on every command (`expand_preset` has read it).
@@ -3209,6 +3301,98 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             }
             b.preflight(&types, true)?;
         }
+        Cmd::Pi {
+            model,
+            url,
+            api_key,
+            shell,
+            rebuild,
+            allow_any_dir,
+            config,
+            dry_run,
+            engine: _,
+            mut args,
+        } => {
+            use spark::pi;
+            // As pibox: an option first means the current folder.
+            let dir = args
+                .first()
+                .is_some_and(|a| !a.starts_with('-'))
+                .then(|| args.remove(0));
+            let options = pibox::Options {
+                shell,
+                rebuild,
+                dry_run,
+                allow_any_dir,
+                config,
+            };
+            let mut session = pibox::Session::open(options, dir.as_deref(), args, "spark pi")?;
+            let key = api_key
+                .or_else(|| std::env::var("SPARK_API_KEY").ok())
+                .filter(|k| !k.trim().is_empty());
+            // Checked first: building the image and loading the model can take minutes.
+            let ctx = match &model {
+                Some(m) => pi_ctx(&Gguf::open(m).with_context(|| m.display().to_string())?),
+                None => None,
+            };
+            if !dry_run {
+                session.prepare()?;
+            }
+            let stop = on_sigterm();
+            let mut server = None;
+            if let Some(m) = &model {
+                let flags = pi_engine_flags(
+                    &cli_command().get_matches_from(expand_preset(std::env::args_os().collect())?),
+                    ctx,
+                );
+                if dry_run {
+                    let ids = vec![stem(m)];
+                    println!("# starts a server on a free port: spark serve {}", {
+                        let v: Vec<_> = flags.iter().map(|f| f.to_string_lossy()).collect();
+                        v.join(" ")
+                    });
+                    session.use_provider(pi::provider(
+                        pi::DEFAULT_URL,
+                        &pi::Models { ids, ctx: None },
+                        Some("KEY"),
+                    )?);
+                } else {
+                    let s = pi::Server::start(&session, &flags, stop)?;
+                    session.use_provider(s.provider(&session)?);
+                    server = Some(s);
+                }
+            } else if let Some(u) = &url {
+                session.use_provider(pi::connect(&pi::base_url(u), key.as_deref(), &session)?);
+            } else if pi::local_server(key.as_deref()) {
+                say!("using the Spark server at {}", pi::DEFAULT_URL);
+                session.use_provider(pi::connect(pi::DEFAULT_URL, key.as_deref(), &session)?);
+            } else if !session.has_providers() && !shell {
+                let found: String = offered(&models_dir_default(), None, &[])
+                    .iter()
+                    .map(|(_, p, _)| format!("\n  spark pi --model {}", p.display()))
+                    .collect();
+                anyhow::bail!(
+                    "no model for pi: no Spark server with a model loaded runs at {}. Pass --model FILE to start one, or --url for a server elsewhere.{found}",
+                    pi::DEFAULT_URL
+                );
+            }
+            if dry_run {
+                print!("{}", session.describe());
+                return Ok(());
+            }
+            let code = pi::run(&session, stop);
+            if let Some(s) = &mut server
+                && let Some(status) = s.exited()
+            {
+                say!(
+                    "the server ended during the session ({status}); its log is {}",
+                    s.log().display()
+                );
+            }
+            // `exit` runs no destructors, and this one stops the server.
+            drop(server);
+            std::process::exit(code?);
+        }
         Cmd::Interface { models_dir } => {
             println!(
                 "{}",
@@ -3581,6 +3765,9 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                         .map(str::to_owned),
                 );
             }
+            // Docker's name for this machine inside a container, where `spark pi` runs its agent. A web page cannot
+            // take it over by DNS rebinding: `.internal` is not a public domain.
+            allowed_hosts.push("host.docker.internal".into());
             let mut keys_time = host
                 .api_keys
                 .as_ref()

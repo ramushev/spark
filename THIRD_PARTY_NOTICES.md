@@ -15,6 +15,7 @@ Spark is not affiliated with, sponsored by or endorsed by the authors of Strata,
 | [Strata](https://github.com/Niko1221/Strata) | The original inspiration for Spark's approach to running large mixture-of-experts models on consumer hardware; the HIP compatibility layer (`src/hip/compat.h`) adapts portable intrinsic implementations from its HIP compatibility shim | MIT |
 | [Basalt](https://github.com/jesdga95/basalt) | A derivative of Strata; acknowledged as part of Spark's lineage | MIT |
 | [RustingStrata](https://github.com/RustingStudio/RustingStrata) | Spark uses code from RustingStrata. Those portions remain under the RustingStrata License 1.0, including its attribution terms. See [Changes to RustingStrata code](#changes-from-rustingstrata) | RustingStrata License 1.0, Copyright (c) 2026 Vasyl Trefilov ([text](https://github.com/RustingStudio/RustingStrata/blob/main/LICENSE.md)) |
+| pibox | The container sandbox behind `spark pi` (`crates/pibox/`; its license is kept in `crates/pibox/LICENSE`) | MIT |
 | [KaTeX](https://github.com/KaTeX/KaTeX) | Math rendering in the chat page (`src/web/katex/`, served unmodified; its license is also kept in `src/web/katex/LICENSE`) | MIT |
 | [Qwen](https://github.com/QwenLM) chat templates | Jinja chat templates used as test fixtures (`tests/fixtures/chat/`, `tools/testing/qwen4_ref/`) | Apache-2.0 ([text](https://www.apache.org/licenses/LICENSE-2.0)) |
 

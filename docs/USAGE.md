@@ -21,6 +21,31 @@ spark generate --model "model.gguf" --prompt "The first sign of spring was" -n 3
 
 `chat` formats messages for a conversation. `generate` continues a raw prompt. Run `spark interface` if you want help choosing a file, execution mode or device. On the main engine, add `--gpu` for GPU acceleration or `--fast-cpu` for quantized CPU inference. [Backend selection](HARDWARE.md#gpu-support)
 
+## Coding agent
+
+`spark pi [OPTIONS] [DIR] [PI ARGUMENTS]` runs [pi](https://github.com/earendil-works/pi) in a Docker container. `DIR` (default: the current folder) is mounted read-write; the rest of your files stay out of reach. The network is open.
+
+```sh
+spark pi                                       # a running local server, else the config file's providers
+spark pi --model "model.gguf" --gpu .          # a server for this session
+spark pi --url http://192.168.0.10:8080 .      # a server on another computer
+spark pi . "fix the failing test"              # everything after DIR goes to pi
+spark pi --shell . npm test                    # a command in the same container
+```
+
+Spark's options go before `DIR`. The model comes from the first of these that applies:
+
+1. `--model FILE` starts a private server with the engine flags you give (`--gpu`, `--ctx`, `--kv` and so on) and stops it when pi exits. Without `--ctx`, the context is 32768 tokens, or the model's trained context if that is shorter.
+2. `--url URL` uses that Spark server. Pass its key with `--api-key` or `SPARK_API_KEY`.
+3. A Spark server at `http://127.0.0.1:8080` with a model loaded.
+4. The `providers` in pibox's config file, `~/.config/pibox/config.json`.
+
+The config file also holds the sandbox settings, such as extra packages, and its providers stay available through `/model` in pi. [Config file and sandbox](../crates/pibox/README.md#models-the-config-file)
+
+**What the agent can reach.** A private server gives pi a key that covers only the chat API and the model list. With `--url` or a local server, pi has the access you give it: under `--no-auth`, or with an admin key, the agent can also load models and call the server's [MCP tools](reference/runtime-options.md#tools-mcp), which run outside the container. For such a server, use a key from its `--api-keys` file. [What the container does not protect](../crates/pibox/README.md#what-it-does-not-protect)
+
+**Linux.** A container cannot reach a server that listens only on `127.0.0.1`. `--model` handles this by listening on Docker's bridge address. Start a server of your own with `--addr` set to that address, usually `172.17.0.1:8080`, and pass it as `--url`.
+
 ## Server API
 
 Start a server with a stable model ID for clients. If the browser server already occupies the default port, stop it first or use its loaded model ID from `GET /v1/models`.

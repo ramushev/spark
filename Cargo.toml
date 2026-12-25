@@ -11,6 +11,10 @@ categories = ["science", "command-line-utilities"]
 # Keep CI files and the local CPU build settings out of packaged source archives.
 exclude = [".github/", ".cargo/", ".dockerignore"]
 
+# The pi sandbox behind `spark pi`. It is a crate of its own so that `pibox` also works without the engine.
+[workspace]
+members = ["crates/pibox"]
+
 [[bin]]
 name = "spark"
 path = "src/main.rs"
@@ -56,6 +60,9 @@ ash = "0.38"
 ureq = { version = "3", default-features = false, features = ["rustls"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 base64 = "0.22"
+pibox = { path = "crates/pibox" }
+# Keys for the server that `spark pi` starts. The version ring already pulls in.
+getrandom = "0.2"
 
 [profile.release]
 opt-level = 3

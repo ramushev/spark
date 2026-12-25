@@ -45,6 +45,7 @@ pub mod model;
 pub mod muse;
 pub mod ngram;
 pub mod ops;
+pub mod pi;
 pub mod quant;
 mod ram_residency;
 pub mod raon;
