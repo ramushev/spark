@@ -499,7 +499,7 @@ pub struct ModelConfig {
 }
 
 /// Architectures with their own forward and server outside `ModelConfig` (`src/main.rs` dispatches on them).
-pub const OWN_ARCHS: [&str; 9] = [
+pub const OWN_ARCHS: [&str; 10] = [
     "gemma4",
     "glm5-next",
     "deepseek41",
@@ -509,6 +509,7 @@ pub const OWN_ARCHS: [&str; 9] = [
     crate::inkling2::ARCH,
     crate::inkling2::ARCH_RUNS,
     crate::raon::ARCH,
+    crate::muse::ARCH,
 ];
 
 impl ModelConfig {

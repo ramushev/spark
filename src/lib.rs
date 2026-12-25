@@ -42,6 +42,7 @@ pub mod kolibri;
 pub mod kv_turbo;
 pub mod mcp;
 pub mod model;
+pub mod muse;
 pub mod ngram;
 pub mod ops;
 pub mod quant;

@@ -210,7 +210,7 @@ fn select(
 }
 
 /// Softmax attention of `n` query heads `q` over the f16 key rows `k` with values `v`, into `o` (zeroed).
-fn head_group(q: &[f32], k: &[f16], v: &[f16], hd: usize, scale: f32, o: &mut [f32]) {
+pub(crate) fn head_group(q: &[f32], k: &[f16], v: &[f16], hd: usize, scale: f32, o: &mut [f32]) {
     let (nk, n) = (k.len() / hd, q.len() / hd);
     let mut p = vec![0f32; n * nk];
     dots_h(&mut p, scale, k, q, nk);

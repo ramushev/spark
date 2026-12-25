@@ -1074,6 +1074,11 @@ impl Constraint {
         }))
     }
 
+    /// Whether a grammar limits the reply, not only a bias.
+    pub fn has_grammar(&self) -> bool {
+        self.gram.is_some()
+    }
+
     pub fn add_bias(&self, l: &mut [f32]) {
         for &(t, b) in &self.bias {
             if let Some(x) = l.get_mut(t as usize) {

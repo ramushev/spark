@@ -1036,6 +1036,15 @@ impl Engine {
             n_vocab: 0,
         })
     }
+
+    fn muse_opts(&self) -> spark::muse::chat::MuseOpts {
+        spark::muse::chat::MuseOpts {
+            sampler: self.sampler(),
+            thinking_budget: self.thinking_budget,
+            think_default: self.think_default,
+        }
+    }
+
     fn sampler(&self) -> Sampler {
         Sampler {
             temp: self.temp,
@@ -2312,6 +2321,9 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             if arch == spark::kolibri::ARCH {
                 score_tokenwise!(spark::kolibri::chat, spark::kolibri::forward::KolibriModel)
             }
+            if arch == spark::muse::ARCH {
+                score_tokenwise!(spark::muse::chat, spark::muse::forward::MuseModel)
+            }
             if arch == spark::gigachat4::ARCH {
                 score_tokenwise!(
                     spark::gigachat4::chat,
@@ -2455,6 +2467,22 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                     prompt
                 };
                 return spark::kolibri::chat::generate(&g, &prompt, n);
+            }
+            if g.get("general.architecture").ok().and_then(|v| v.as_str())
+                == Some(spark::muse::ARCH)
+            {
+                anyhow::ensure!(
+                    image.is_empty(),
+                    "--image is not supported for muse-glimmer"
+                );
+                let prompt = if prompt == "-" {
+                    let mut s = String::new();
+                    std::io::stdin().read_to_string(&mut s)?;
+                    s
+                } else {
+                    prompt
+                };
+                return spark::muse::chat::generate(&g, &prompt, n, engine.muse_opts());
             }
             if g.get("general.architecture").ok().and_then(|v| v.as_str())
                 == Some(spark::raon::ARCH)
@@ -2748,6 +2776,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                     || arch == spark::kolibri::ARCH
                     || arch == spark::gigachat4::ARCH
                     || arch == spark::raon::ARCH
+                    || arch == spark::muse::ARCH
                     || spark::inkling2::is_arch(arch)
                 {
                     engine.ds_env()?;
@@ -2767,6 +2796,9 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                         bench_gigachat4(&g, &model, &pp, tg, reps, json_out, &mut engine)
                     } else if arch == spark::raon::ARCH {
                         bench_raon(&g, &model, &pp, tg, reps, json_out, &mut engine)
+                    } else if arch == spark::muse::ARCH {
+                        spark::muse::chat::gpu_defaults();
+                        bench_muse(&g, &model, &pp, tg, reps, json_out, &mut engine)
                     } else if spark::inkling2::is_arch(arch) {
                         bench_inkling2(&g, &model, &pp, tg, reps, json_out, &mut engine)
                     } else {
@@ -3071,6 +3103,18 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 return Ok(());
             }
             if g.get("general.architecture").ok().and_then(|v| v.as_str())
+                == Some(spark::muse::ARCH)
+            {
+                let m = spark::muse::forward::MuseModel::new(&g)?;
+                println!(
+                    "check: muse-glimmer ok: {} layers ({} sliding-window), {} tensors, every tensor of the forward is present",
+                    m.cfg.n_layer,
+                    m.cfg.swa.iter().filter(|s| **s).count(),
+                    g.tensors.len()
+                );
+                return Ok(());
+            }
+            if g.get("general.architecture").ok().and_then(|v| v.as_str())
                 == Some(spark::raon::ARCH)
             {
                 let m = spark::raon::forward::RaonModel::new(&g)?;
@@ -3295,6 +3339,15 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             {
                 anyhow::ensure!(image.is_empty(), "--image is not supported for kolibri1");
                 return spark::kolibri::chat::chat(&g, system, n, think);
+            }
+            if g.get("general.architecture").ok().and_then(|v| v.as_str())
+                == Some(spark::muse::ARCH)
+            {
+                anyhow::ensure!(
+                    image.is_empty(),
+                    "--image is not supported for muse-glimmer"
+                );
+                return spark::muse::chat::chat(&g, system, n, engine.muse_opts());
             }
             if g.get("general.architecture").ok().and_then(|v| v.as_str())
                 == Some(spark::raon::ARCH)
@@ -4506,6 +4559,7 @@ bench_tokenwise!(
     spark::gigachat4::MTP.load(std::sync::atomic::Ordering::Relaxed) as usize
 );
 bench_tokenwise!(bench_raon, spark::raon::forward::RaonModel);
+bench_tokenwise!(bench_muse, spark::muse::forward::MuseModel);
 
 /// `spark bench` for Gemma 4, with the `gpu_defaults` of its generate and chat paths.
 fn bench_gemma4(
@@ -5163,7 +5217,7 @@ fn arch_default_chunk(arch: &str) -> Option<usize> {
         || arch == spark::gigachat4::ARCH
     {
         Some(1024)
-    } else if spark::inkling2::is_arch(arch) {
+    } else if spark::inkling2::is_arch(arch) || arch == spark::muse::ARCH {
         Some(256)
     }
     // its GPU prefill clamps to 256
@@ -7276,6 +7330,7 @@ fn serve_model(
             spark::kolibri::ARCH => spark::kolibri::chat::serve(&g, &tok, &name)?,
             spark::gigachat4::ARCH => spark::gigachat4::chat::serve(&g, &tok, &name)?,
             spark::raon::ARCH => spark::raon::chat::serve(&g, &tok, &name)?,
+            spark::muse::ARCH => spark::muse::chat::serve(&g, &tok, &name, engine.muse_opts())?,
             _ => spark::inkling2::chat::serve(
                 &g,
                 &tok,
@@ -9823,6 +9878,7 @@ mod calibrate_cli_tests {
             ("gigachat4", 1024),
             ("inkling2_loop", 256),
             ("inkling2", 256),
+            ("muse-glimmer", 256),
             ("qwen35moe", 4096),
         ] {
             let space = build_space(arch, &s, true);
