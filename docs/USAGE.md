@@ -26,25 +26,23 @@ spark generate --model "model.gguf" --prompt "The first sign of spring was" -n 3
 `spark pi [OPTIONS] [DIR] [PI ARGUMENTS]` runs [pi](https://github.com/earendil-works/pi) in a Docker container. `DIR` (default: the current folder) is mounted read-write; the rest of your files stay out of reach. The network is open.
 
 ```sh
-spark pi                                       # a running local server, else the config file's providers
-spark pi --model "model.gguf" --gpu .          # a server for this session
+spark pi                                       # the running server, or a new one for your models folder
+spark pi --gpu --ctx 65536 .                   # engine flags for a new server
+spark pi --model "model.gguf" --gpu .          # a new server with this model loaded
 spark pi --url http://192.168.0.10:8080 .      # a server on another computer
 spark pi . "fix the failing test"              # everything after DIR goes to pi
 spark pi --shell . npm test                    # a command in the same container
 ```
 
-Spark's options go before `DIR`. The model comes from the first of these that applies:
+**Models.** `/model` in pi lists the models Spark offers, as the dashboard does. Spark loads the one you pick when you send the next message, so that reply starts after the load. A server has one model loaded at a time: picking another replaces it for everyone who uses that server. The list follows the server while pi is open, so a GGUF you add to the models folder appears the next time you open `/model`. pi starts with the loaded model; if none is loaded, it starts with its own default (`Ctrl+S` in `/model` sets it).
 
-1. `--model FILE` starts a private server with the engine flags you give (`--gpu`, `--ctx`, `--kv` and so on) and stops it when pi exits. Without `--ctx`, the context is 32768 tokens, or the model's trained context if that is shorter.
-2. `--url URL` uses that Spark server. Pass its key with `--api-key` or `SPARK_API_KEY`.
-3. A Spark server at `http://127.0.0.1:8080` with a model loaded.
-4. The `providers` in pibox's config file, `~/.config/pibox/config.json`.
+**Server.** Spark's options go before `DIR`. `--url` names a server, and `--model` or `--models-dir` start a new one. Without them, `spark pi` uses the first Spark server that answers at `http://127.0.0.1:8080` or at an address in pibox's config file, and starts one if there is none. A server it starts takes the engine flags, has a context of 32768 tokens unless you pass `--ctx`, and stops when pi exits. For a server of your own, set a `--ctx` of that size too: the default of 4096 is too small for an agent. Pass a server's key with `--api-key` or `SPARK_API_KEY`.
 
-The config file also holds the sandbox settings, such as extra packages, and its providers stay available through `/model` in pi. [Config file and sandbox](../crates/pibox/README.md#models-the-config-file)
+The config file, `~/.config/pibox/config.json`, is optional. `spark pi` takes the sandbox settings from it, such as extra packages, but not its model lists. [Sandbox settings](../crates/pibox/README.md#sandbox-settings)
 
-**What the agent can reach.** A private server gives pi a key that covers only the chat API and the model list. With `--url` or a local server, pi has the access you give it: under `--no-auth`, or with an admin key, the agent can also load models and call the server's [MCP tools](reference/runtime-options.md#tools-mcp), which run outside the container. For such a server, use a key from its `--api-keys` file. [What the container does not protect](../crates/pibox/README.md#what-it-does-not-protect)
+**What the agent can reach.** A server that `spark pi` starts gives pi a key that covers only the chat API and the model list. With `--url` or a local server, pi has the access you give it: under `--no-auth`, or with an admin key, the agent can also change the server's settings and call its [MCP tools](reference/runtime-options.md#tools-mcp), which run outside the container. For such a server, use a key from its `--api-keys` file, and add `--keys-load-models` so that pi can switch models. [What the container does not protect](../crates/pibox/README.md#what-it-does-not-protect)
 
-**Linux.** A container cannot reach a server that listens only on `127.0.0.1`. `--model` handles this by listening on Docker's bridge address. Start a server of your own with `--addr` set to that address, usually `172.17.0.1:8080`, and pass it as `--url`.
+**Linux.** A container cannot reach a server that listens only on `127.0.0.1`. A server that `spark pi` starts handles this by listening on Docker's bridge address. Start a server of your own with `--addr` set to that address, usually `172.17.0.1:8080`, and pass it as `--url`.
 
 ## Server API
 

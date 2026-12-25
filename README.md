@@ -64,12 +64,12 @@ acceleration, or run `spark interface` for guided model and device selection. Us
 mounted, connected to Spark. It needs Docker; the first run builds the container image.
 
 ```sh
-# Load a model for this session, and stop the server when pi exits.
-spark pi --model "model.gguf" --gpu .
-
-# Use a Spark server that already runs, here or on another computer.
-spark pi --url http://192.168.0.10:8080 ~/Projects/app
+spark pi --gpu .                                         # the current folder
+spark pi --url http://192.168.0.10:8080 ~/Projects/app   # with Spark on another computer
 ```
+
+There is nothing to configure: `/model` in pi lists the models Spark has, and Spark loads the one you pick. If no
+server is running, `spark pi` starts one for your models folder and stops it when pi exits.
 
 [Coding agent guide](docs/USAGE.md#coding-agent)
 

@@ -125,13 +125,13 @@ fn run(options: Options, dir: Option<&str>, args: Vec<String>) -> Result<ExitCod
     ))
 }
 
-/// A model server the program that embeds pibox adds to the config's providers.
+/// A model server the program that embeds pibox gives to pi, in place of the config's providers.
 #[derive(Debug, Clone)]
 pub struct Provider {
     /// Its name in pi: the part of `provider/id` before the slash.
     pub name: String,
-    /// The model pi starts with, one of the provider's `models`.
-    pub model: String,
+    /// The model pi starts with, one of the provider's `models`. None: pi's own default.
+    pub model: Option<String>,
     /// The provider in pi's `models.json` format. A loopback `baseUrl` is pointed at the host.
     pub settings: serde_json::Value,
     /// Variables for the container, such as the one `apiKey` names. They stay off the command line and out of
@@ -205,22 +205,20 @@ impl Session {
         self.options.dry_run
     }
 
-    /// Whether the config names any model provider.
-    pub fn has_providers(&self) -> bool {
-        !self.config.providers.is_empty()
+    /// The addresses and keys of the config's OpenAI-compatible providers.
+    pub fn provider_addresses(&self) -> Vec<(String, Option<String>)> {
+        self.config.provider_addresses(&host_env)
     }
 
     pub fn runtime(&self) -> &dyn Runtime {
         self.runtime.as_ref()
     }
 
-    /// Adds `provider` next to the config's own and makes its model the default.
+    /// Makes `provider` the only one: the config's `providers` and `model` are not used.
     pub fn use_provider(&mut self, provider: Provider) {
-        self.config.model = Some(format!("{}/{}", provider.name, provider.model));
-        self.config
-            .providers
-            .insert(provider.name, provider.settings);
-        self.env.extend(provider.env);
+        self.config.model = provider.model.map(|m| format!("{}/{m}", provider.name));
+        self.config.providers = [(provider.name, provider.settings)].into_iter().collect();
+        self.env = provider.env;
     }
 
     fn invocation(&self) -> Invocation {
@@ -270,11 +268,16 @@ impl Session {
 
     /// Writes pi's `models.json` and returns the command that runs the container.
     pub fn start(&self) -> Result<Invocation> {
+        self.write_models()?;
+        Ok(self.invocation())
+    }
+
+    /// Writes pi's `models.json`. pi reads it again whenever `/model` opens, so this also updates a running pi.
+    pub fn write_models(&self) -> Result<()> {
         prepare_home(
             &self.home,
             self.config.models_json(self.runtime.host_alias()).as_ref(),
-        )?;
-        Ok(self.invocation())
+        )
     }
 }
 

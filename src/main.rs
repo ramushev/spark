@@ -290,6 +290,10 @@ struct Hosting {
     /// the admin key for every route. A changed file is read again before the next request.
     #[arg(long, conflicts_with = "no_auth")]
     api_keys: Option<PathBuf>,
+    /// Let customer keys see the other models the server offers and load one by naming it in a chat, as the admin key
+    /// may. The loaded model is replaced for everyone.
+    #[arg(long, requires = "api_keys")]
+    keys_load_models: bool,
     /// Append one JSON line per chat request (time, key name, token counts, timings, how it finished) to this file.
     #[arg(long)]
     usage_log: Option<PathBuf>,
@@ -1879,17 +1883,21 @@ enum Cmd {
         models_dir: Option<PathBuf>,
     },
     /// Run the pi coding agent in a Docker container with a folder mounted, connected to Spark.
-    /// Without --model or --url it uses the Spark server on 127.0.0.1:8080 if one runs there, else the providers in
-    /// pibox's config file. Spark's flags go before DIR; everything after DIR goes to pi.
+    /// pi's /model lists the models Spark has and loads the one you pick. Without --model or --url it uses the Spark
+    /// server on 127.0.0.1:8080, else one named in pibox's config file, else it starts one for the models folder.
+    /// Spark's flags go before DIR; everything after DIR goes to pi.
     #[command(override_usage = "spark pi [OPTIONS] [DIR] [PI ARGUMENTS]...")]
     Pi {
-        /// Start a server with this GGUF for the session, with the engine flags below (without --ctx the
-        /// context is up to 32768 tokens), and stop it when pi exits.
+        /// Start a server for the session with this GGUF loaded, and stop it when pi exits. A server that this command
+        /// starts takes the engine flags below; without --ctx the context is 32768 tokens.
         #[arg(long, conflicts_with_all = ["url", "api_key"])]
         model: Option<PathBuf>,
         /// Use the Spark server at this address, such as http://192.168.0.10:8080.
         #[arg(long)]
         url: Option<String>,
+        /// Start a server for the session that offers the models in this folder [default: as for serve].
+        #[arg(long, conflicts_with = "url")]
+        models_dir: Option<PathBuf>,
         /// The key of a server that needs one [default: $SPARK_API_KEY]. The agent can read it: prefer a key from the
         /// server's --api-keys file to its admin key.
         #[arg(long, value_name = "KEY")]
@@ -2241,24 +2249,18 @@ fn setting_source(key: &str, given: bool, calibrated: bool) -> &'static str {
     }
 }
 
-/// The context `spark pi` gives a model when `--ctx` is not there: `DEFAULT_CTX`, or less if the model was trained with
-/// less. The models outside the main engine use their trained context by themselves.
-fn pi_ctx(g: &Gguf) -> Option<usize> {
-    let arch = g.meta.get("general.architecture")?.as_str()?;
-    if spark::config::OWN_ARCHS.contains(&arch) {
-        return None;
-    }
-    let trained = g
-        .meta
-        .get(&format!("{arch}.context_length"))
-        .and_then(|v| v.as_u64())
-        .map_or(usize::MAX, |n| n as usize);
-    Some(spark::pi::DEFAULT_CTX.min(trained))
+/// The context for `spark pi --model` without `--ctx`: `DEFAULT_CTX`, or less if the model was trained with less.
+fn pi_ctx(g: &Gguf) -> usize {
+    let arch = g.meta.get("general.architecture").and_then(|v| v.as_str());
+    arch.and_then(|a| g.meta.get(&format!("{a}.context_length"))?.as_u64())
+        .map_or(spark::pi::DEFAULT_CTX, |n| {
+            spark::pi::DEFAULT_CTX.min(n as usize)
+        })
 }
 
-/// The flags `spark pi` passes on to the server it starts: `--model` and the engine flags given on the command line or
-/// in a preset. `ctx` stands in for a `--ctx` that was not given.
-fn pi_engine_flags(m: &clap::ArgMatches, ctx: Option<usize>) -> Vec<std::ffi::OsString> {
+/// The flags `spark pi` passes on to the server it starts: the model, the models folder and the engine flags given on
+/// the command line or in a preset. `ctx` stands in for a `--ctx` that was not given.
+fn pi_server_flags(m: &clap::ArgMatches, ctx: usize) -> Vec<std::ffi::OsString> {
     use clap::{CommandFactory, parser::ValueSource};
     let Some((_, sm)) = m.subcommand() else {
         return vec![];
@@ -2266,18 +2268,18 @@ fn pi_engine_flags(m: &clap::ArgMatches, ctx: Option<usize>) -> Vec<std::ffi::Os
     let mut out = vec![];
     let engine = Engine::augment_args(clap::Command::new("engine"));
     let cli = Cli::command();
-    let model = cli
+    let own = cli
         .find_subcommand("pi")
-        .and_then(|c| c.get_arguments().find(|a| a.get_id() == "model"));
-    for a in model.into_iter().chain(engine.get_arguments()) {
+        .into_iter()
+        .flat_map(|c| c.get_arguments())
+        .filter(|a| matches!(a.get_id().as_str(), "model" | "models_dir"));
+    for a in own.chain(engine.get_arguments()) {
         let (Some(long), id) = (a.get_long(), a.get_id().as_str()) else {
             continue;
         };
         if sm.value_source(id) != Some(ValueSource::CommandLine) {
-            if id == "ctx"
-                && let Some(n) = ctx
-            {
-                out.push(format!("--ctx={n}").into());
+            if id == "ctx" {
+                out.push(format!("--ctx={ctx}").into());
             }
         } else if a.get_action().takes_values() {
             for v in sm.get_raw(id).into_iter().flatten() {
@@ -3304,6 +3306,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
         Cmd::Pi {
             model,
             url,
+            models_dir,
             api_key,
             shell,
             rebuild,
@@ -3330,57 +3333,78 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             let key = api_key
                 .or_else(|| std::env::var("SPARK_API_KEY").ok())
                 .filter(|k| !k.trim().is_empty());
-            // Checked first: building the image and loading the model can take minutes.
-            let ctx = match &model {
-                Some(m) => pi_ctx(&Gguf::open(m).with_context(|| m.display().to_string())?),
-                None => None,
+            let running = match &url {
+                Some(u) => Some(pi::Link {
+                    base: pi::base_url(u),
+                    key,
+                }),
+                None if model.is_some() || models_dir.is_some() => None,
+                None => pi::find(&session, key),
             };
-            if !dry_run {
-                session.prepare()?;
-            }
-            let stop = on_sigterm();
-            let mut server = None;
-            if let Some(m) = &model {
-                let flags = pi_engine_flags(
-                    &cli_command().get_matches_from(expand_preset(std::env::args_os().collect())?),
-                    ctx,
-                );
-                if dry_run {
-                    let ids = vec![stem(m)];
-                    println!("# starts a server on a free port: spark serve {}", {
-                        let v: Vec<_> = flags.iter().map(|f| f.to_string_lossy()).collect();
-                        v.join(" ")
-                    });
-                    session.use_provider(pi::provider(
-                        pi::DEFAULT_URL,
-                        &pi::Models { ids, ctx: None },
-                        Some("KEY"),
-                    )?);
-                } else {
-                    let s = pi::Server::start(&session, &flags, stop)?;
-                    session.use_provider(s.provider(&session)?);
-                    server = Some(s);
+            let given =
+                cli_command().get_matches_from(expand_preset(std::env::args_os().collect())?);
+            // The rest is checked first: building the image and loading the model can take minutes.
+            let flags = if let Some(l) = &running {
+                if pi_server_flags(&given, 0) != ["--ctx=0"] {
+                    say!(
+                        "warning: {} already runs, so the engine flags are not used. Pass --model or --models-dir to start a server with them",
+                        l.base
+                    );
                 }
-            } else if let Some(u) = &url {
-                session.use_provider(pi::connect(&pi::base_url(u), key.as_deref(), &session)?);
-            } else if pi::local_server(key.as_deref()) {
-                say!("using the Spark server at {}", pi::DEFAULT_URL);
-                session.use_provider(pi::connect(pi::DEFAULT_URL, key.as_deref(), &session)?);
-            } else if !session.has_providers() && !shell {
-                let found: String = offered(&models_dir_default(), None, &[])
-                    .iter()
-                    .map(|(_, p, _)| format!("\n  spark pi --model {}", p.display()))
-                    .collect();
-                anyhow::bail!(
-                    "no model for pi: no Spark server with a model loaded runs at {}. Pass --model FILE to start one, or --url for a server elsewhere.{found}",
-                    pi::DEFAULT_URL
-                );
-            }
+                vec![]
+            } else {
+                let ctx = match &model {
+                    Some(m) => pi_ctx(&Gguf::open(m).with_context(|| m.display().to_string())?),
+                    None => {
+                        // With --models-dir none was looked for.
+                        let tried: Vec<_> = std::iter::once(pi::DEFAULT_URL.to_string())
+                            .chain(session.provider_addresses().into_iter().map(|a| a.0))
+                            .filter(|_| models_dir.is_none())
+                            .collect();
+                        let tried = if tried.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" at {}", tried.join(" or "))
+                        };
+                        let dir = models_dir.unwrap_or_else(models_dir_default);
+                        anyhow::ensure!(
+                            !offered(&dir, None, &[]).is_empty(),
+                            "no Spark server answers{tried}, and there are no models to start one with. Put a GGUF in {} or download one with `spark serve --no-auth --open`, or pass --url for a server elsewhere",
+                            dir.display()
+                        );
+                        pi::DEFAULT_CTX
+                    }
+                };
+                pi_server_flags(&given, ctx)
+            };
             if dry_run {
+                let base = running.as_ref().map_or(pi::DEFAULT_URL, |l| &l.base);
+                if running.is_none() {
+                    let v: Vec<_> = flags.iter().map(|f| f.to_string_lossy()).collect();
+                    println!(
+                        "# starts a server on a free port: spark serve {}",
+                        v.join(" ")
+                    );
+                }
+                session.use_provider(pi::provider(base, &pi::Models::default(), None));
                 print!("{}", session.describe());
                 return Ok(());
             }
-            let code = pi::run(&session, stop);
+            session.prepare()?;
+            let stop = on_sigterm();
+            let (mut server, link) = match running {
+                Some(link) => {
+                    say!("using the Spark server at {}", link.base);
+                    (None, link)
+                }
+                None => {
+                    let s = pi::Server::start(&session, &flags, model.is_some(), stop)?;
+                    let link = s.link();
+                    (Some(s), link)
+                }
+            };
+            session.use_provider(pi::connect(&link, &session)?);
+            let code = pi::run(&mut session, link, stop);
             if let Some(s) = &mut server
                 && let Some(status) = s.exited()
             {
@@ -3794,6 +3818,8 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                     .unwrap_or_else(|| models_dir_default().with_file_name("mcp.json")),
             ));
             let keys_file = host.api_keys.clone();
+            // The context a model gets when a request loads it.
+            let (keys_load, load_ctx) = (host.keys_load_models, engine.ctx);
             let usage = match &host.usage_log {
                 Some(f) => Some(std::sync::Mutex::new(
                     std::fs::OpenOptions::new()
@@ -4236,13 +4262,13 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                                     )
                                 };
                                 let mut data: Vec<_> = m.iter().map(|id| json!({
-                                "id": id, "object": "model", "created": created, "owned_by": "spark",
+                                "id": id, "object": "model", "created": created, "owned_by": "spark", "loaded": true,
                                 "meta": {"n_ctx": n_ctx, "n_ctx_train": n_ctx_train}
                             })).collect();
                                 // An admin key also sees the other models the server offers, by file name: a chat request
-                                // that names one loads it (`Serving::other`). Customer keys may not load models.
+                                // that names one loads it (`Serving::other`). Customer keys may do so with --keys-load-models.
                                 // ponytail: the folders are read for every list; cache the names if a client polls hard.
-                                if who.admin {
+                                if who.admin || keys_load {
                                     let mut seen: Vec<String> =
                                         m.into_iter().chain([file]).collect();
                                     for (_, p, _) in offered(
@@ -4252,7 +4278,8 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                                     ) {
                                         let id = stem(&p);
                                         if !seen.contains(&id) {
-                                            data.push(json!({"id": id, "object": "model", "created": created, "owned_by": "spark"}));
+                                            data.push(json!({"id": id, "object": "model", "created": created, "owned_by": "spark", "loaded": false,
+                                                "meta": {"n_ctx": load_ctx}}));
                                             seen.push(id);
                                         }
                                     }
@@ -4349,6 +4376,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 asleep: Default::default(),
                 parked: Default::default(),
                 unload: Default::default(),
+                keys_load,
                 alias: host.alias,
                 slot_dir: host.slot_save_path,
             };
@@ -6453,6 +6481,8 @@ struct Serving {
         )>,
     >,
     waiting: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    /// `--keys-load-models`.
+    keys_load: bool,
     /// Set by SIGTERM.
     stop: &'static std::sync::atomic::AtomicBool,
     keys: std::sync::Arc<std::sync::RwLock<serve::Keys>>,
@@ -6621,7 +6651,7 @@ impl Serving {
     }
     /// The model a chat request names when it is not `loaded` and the server offers it (by file name, as
     /// `/v1/models` lists it, or by its name in the page's list): the server loads it for the request, as the page's
-    /// model switch does. Only an admin key may (customer keys may not load models), and a name that no offered
+    /// model switch does. Only an admin key may, or any key with `--keys-load-models`, and a name that no offered
     /// model has is answered by the loaded model.
     fn other(&self, q: &anyhow::Result<serve::Request>, loaded: Option<&Path>) -> Option<PathBuf> {
         #[derive(serde::Deserialize)]
@@ -6635,7 +6665,7 @@ impl Serving {
                 .read()
                 .unwrap()
                 .authorize(r)
-                .is_ok_and(|w| w.admin)
+                .is_ok_and(|w| w.admin || self.keys_load)
         {
             return None;
         }

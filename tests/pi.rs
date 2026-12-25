@@ -21,6 +21,7 @@ case "$1" in
     ask() { p=$1; shift; curl -s -m 60 -o "$FAKE_LOG.body" -w '%{http_code}' -H "Host: $host" \
       -H "Authorization: Bearer $SPARK_API_KEY" "$@" "$url$p"; }
     echo "host=$host"
+    [ -z "$FAKE_RUN" ] || . "$FAKE_RUN"
     echo "chat=$(ask /v1/chat/completions -H 'Content-Type: application/json' \
       -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":2}')"
     echo "stats=$(ask /api/stats) mcp=$(ask /api/mcp)"
@@ -59,6 +60,7 @@ impl Env {
             .env("PIBOX_DATA_DIR", self.root.join("data"))
             .env("FAKE_LOG", self.root.join("log"))
             .env_remove("PIBOX_CONFIG")
+            .env_remove("FAKE_RUN")
             .env_remove("SPARK_API_KEY")
             .env_remove("SPARK_ALLOWED_HOSTS")
             .env_remove("XDG_CONFIG_HOME")
@@ -246,6 +248,89 @@ fn starts_and_stops_a_server() {
     );
     let left: Vec<_> = fs::read_dir(e.root.join("tmp")).unwrap().collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// No model named: pi lists every model of the folder, a file added later appears, and a chat loads the one it names.
+#[test]
+fn lists_the_folder_and_loads_on_request() {
+    let e = Env::new("folder");
+    let dir = e.root.join("models");
+    fs::create_dir(&dir).unwrap();
+    for f in ["one", "two"] {
+        fs::write(dir.join(f).with_extension("gguf"), tiny_model()).unwrap();
+    }
+    fs::write(
+        e.root.join("steps"),
+        r#"cp "$models" "$FAKE_LOG.before"
+cp ../tiny.gguf ../models/three.gguf
+i=0; while [ $i -lt 40 ] && ! grep -q '"three"' "$models"; do sleep 0.5; i=$((i+1)); done
+echo "named=$(ask /v1/chat/completions -H 'Content-Type: application/json' \
+  -d '{"model":"two","messages":[{"role":"user","content":"hi"}],"max_tokens":2}')"
+echo "reply=$(cat "$FAKE_LOG.body")"
+i=0; while [ $i -lt 40 ] && ! grep -A3 '"models"' "$models" | grep -q '"two"'; do sleep 0.5; i=$((i+1)); done
+"#,
+    )
+    .unwrap();
+    let o = e
+        .spark(&["pi", "--models-dir", "../models", "--ctx", "300"])
+        .env("FAKE_RUN", e.root.join("steps"))
+        .output()
+        .unwrap();
+    let t = text(&o);
+    assert_eq!(o.status.code(), Some(7), "{t}");
+    let ids = |f: &str| -> Vec<String> {
+        let v: serde_json::Value = serde_json::from_str(&e.read(f)).unwrap();
+        let list = v["providers"]["spark"]["models"].as_array().unwrap();
+        assert!(list.iter().all(|m| m["contextWindow"] == 300), "{list:?}");
+        list.iter()
+            .map(|m| m["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids("log.before"), ["one", "two"]);
+    assert!(
+        t.contains("named=200") && t.contains(r#""model":"two""#),
+        "{t}"
+    );
+    // The loaded model comes first.
+    let after = ids("data/home/.pi/agent/models.json");
+    assert_eq!(after[0], "two");
+    assert!(after.contains(&"three".to_string()), "{after:?}");
+    // Nothing was loaded at the start, so pi chose by itself.
+    assert!(
+        e.read("log").trim_end().ends_with(" pi"),
+        "{}",
+        e.read("log")
+    );
+}
+
+/// The config file's address and key are used, its model list is not.
+#[test]
+fn finds_the_server_in_the_config() {
+    if std::net::TcpStream::connect("127.0.0.1:8080").is_ok() {
+        eprintln!("SKIP: something listens on the default address, which comes first");
+        return;
+    }
+    let e = Env::new("config");
+    let (mut p, url) = e.serve(&["--api-key", "root-0123456789"]);
+    fs::write(
+        e.root.join("config.json"),
+        format!(
+            r#"{{"model": "local/stale", "providers": {{"local": {{"baseUrl": "{url}/v1", "api": "openai-completions",
+               "apiKey": "root-0123456789", "models": [{{"id": "stale"}}]}}}}}}"#
+        ),
+    )
+    .unwrap();
+    let o = e.spark(&["pi", "--config", "../config.json"]).output();
+    let _ = p.kill();
+    let _ = p.wait();
+    let t = text(&o.unwrap());
+    assert!(t.contains("chat=200"), "{t}");
+    assert!(e.read("log").contains("pi --model spark/tiny"));
+    let models = e.read("data/home/.pi/agent/models.json");
+    assert!(
+        !models.contains("stale") && !models.contains("root-"),
+        "{models}"
+    );
 }
 
 /// `--url` with a server on this machine: `--no-auth` accepts the container's name for it, a key is asked for.

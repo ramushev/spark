@@ -3,8 +3,10 @@
 ## Unreleased
 
 - `spark pi` runs the pi coding agent in a Docker container, connected to a running Spark server or to one it starts for
-  the session. pibox is now part of this repository (`crates/pibox`) and still builds as a command of its own.
+  the session. `/model` in pi lists the models Spark has, and Spark loads the one you pick. pibox is now part of this repository (`crates/pibox`) and still builds as a command of its own.
   [Coding agent](docs/USAGE.md#coding-agent)
+- `spark serve --keys-load-models` lets the keys of `--api-keys` list the server's other models and load one by naming
+  it in a chat. `/v1/models` marks the loaded model with `loaded`.
 - A `--no-auth` server accepts `host.docker.internal`, the name containers use for this machine, as a local host name.
 - Muse Glimmer (`muse-glimmer`) runs with `chat`, `generate`, `serve`, `score` and `bench`: text, tool calls and the
   reasoning levels low, medium, high and xhigh. Its image projector and DFlash drafter are not supported yet.

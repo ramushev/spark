@@ -2,7 +2,7 @@
 //!
 //! The server is one that already runs, here or on another machine, or a private one started for the session. A
 //! private server is a child process with keys of its own: pi gets a customer key, which reaches only the chat API and
-//! the model list, so the agent cannot load models or call the MCP tools that run outside the container.
+//! the model list, so the agent can load a listed model but cannot call the MCP tools that run outside the container.
 
 use anyhow::{Context, bail, ensure};
 use pibox::{Provider, Session, config::rewrite_loopback};
@@ -12,6 +12,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 /// The address `spark serve` listens on by default.
@@ -21,14 +22,18 @@ pub const DEFAULT_URL: &str = "http://127.0.0.1:8080";
 /// in the engine's default of 4096 tokens.
 pub const DEFAULT_CTX: usize = 32768;
 
+/// How often a running session asks its server for the models.
+const REFRESH: Duration = Duration::from_secs(5);
+
 /// The variable that holds pi's key in the container.
 const KEY_ENV: &str = "SPARK_API_KEY";
 
-/// A server's models, the loaded one first, and the loaded one's context length.
-#[derive(Debug, PartialEq)]
+/// The models a server offers, the loaded one first, each with its context length.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Models {
-    pub ids: Vec<String>,
-    pub ctx: Option<u64>,
+    pub list: Vec<(String, Option<u64>)>,
+    /// The first of `list` is loaded (or loading).
+    pub loaded: bool,
 }
 
 /// Reads a `/v1/models` answer. `None`: not a Spark server.
@@ -37,19 +42,18 @@ pub fn parse_models(v: &Value) -> Option<Models> {
     if data.iter().any(|m| m["owned_by"] != "spark") {
         return None;
     }
-    // Only the loaded model has `meta`; the rest are files a request can name to load them.
-    let loaded = data.first().filter(|m| m["meta"].is_object());
+    // Servers before `loaded` was added give only the loaded model a `meta`.
+    let loaded = data
+        .first()
+        .is_some_and(|m| m["loaded"].as_bool().unwrap_or(m["meta"].is_object()));
+    let ctx = |m: &Value| m["meta"]["n_ctx"].as_u64().filter(|&n| n > 0);
+    let first = data.first().and_then(ctx);
     Some(Models {
-        ids: match loaded {
-            Some(_) => data
-                .iter()
-                .filter_map(|m| m["id"].as_str().map(str::to_string))
-                .collect(),
-            None => vec![],
-        },
-        ctx: loaded
-            .and_then(|m| m["meta"]["n_ctx"].as_u64())
-            .filter(|&n| n > 0),
+        list: data
+            .iter()
+            .filter_map(|m| Some((m["id"].as_str()?.to_string(), ctx(m).or(first))))
+            .collect(),
+        loaded,
     })
 }
 
@@ -64,29 +68,23 @@ pub fn base_url(url: &str) -> String {
     }
 }
 
-/// pi's settings for the Spark server at `base`.
-pub fn provider(base: &str, models: &Models, key: Option<&str>) -> anyhow::Result<Provider> {
-    let model = models
-        .ids
-        .first()
-        .with_context(|| {
-            format!("{base} has no model loaded; load one in its Settings, or pass --model FILE")
-        })?
-        .clone();
+/// pi's settings for the Spark server at `base`. pi starts with the loaded model, else with its own default.
+pub fn provider(base: &str, models: &Models, key: Option<&str>) -> Provider {
     let list: Vec<Value> = models
-        .ids
+        .list
         .iter()
-        .map(|id| {
-            let mut m = json!({"id": id});
-            if let Some(ctx) = models.ctx {
-                m["contextWindow"] = ctx.into();
-            }
-            m
+        .map(|(id, ctx)| match ctx {
+            Some(n) => json!({"id": id, "contextWindow": n}),
+            None => json!({"id": id}),
         })
         .collect();
-    Ok(Provider {
+    Provider {
         name: "spark".into(),
-        model,
+        model: models
+            .list
+            .first()
+            .filter(|_| models.loaded)
+            .map(|m| m.0.clone()),
         settings: json!({
             "name": "Spark",
             "baseUrl": format!("{base}/v1"),
@@ -98,12 +96,19 @@ pub fn provider(base: &str, models: &Models, key: Option<&str>) -> anyhow::Resul
             .map(|k| (KEY_ENV.to_string(), k.to_string()))
             .into_iter()
             .collect(),
-    })
+    }
+}
+
+/// How pi reaches its server, as seen from this machine.
+#[derive(Clone)]
+pub struct Link {
+    pub base: String,
+    pub key: Option<String>,
 }
 
 enum Answer {
     Ok(Value),
-    Refused(u16),
+    Refused(u16, String),
 }
 
 /// `GET base/path`. `host` replaces the `Host` header.
@@ -115,6 +120,8 @@ fn get(
     timeout: Duration,
 ) -> anyhow::Result<Answer> {
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        // The container connects directly, so a proxy set for this shell must not hide a server it cannot reach.
+        .proxy(None)
         .timeout_global(Some(timeout))
         .http_status_as_error(false)
         .build()
@@ -127,56 +134,72 @@ fn get(
         r = r.header("Host", host);
     }
     let mut r = r.call()?;
+    let text = r.body_mut().read_to_string()?;
     match r.status().as_u16() {
-        200 => Ok(Answer::Ok(serde_json::from_str(
-            &r.body_mut().read_to_string()?,
-        )?)),
-        n => Ok(Answer::Refused(n)),
+        200 => Ok(Answer::Ok(serde_json::from_str(&text)?)),
+        n => Ok(Answer::Refused(n, text)),
     }
 }
 
-/// The Spark server at `base`, ready for pi.
-pub fn connect(base: &str, key: Option<&str>, session: &Session) -> anyhow::Result<Provider> {
+/// The settings for the server of `link`, once it is ready for pi.
+pub fn connect(link: &Link, session: &Session) -> anyhow::Result<Provider> {
+    let (base, key) = (&link.base, link.key.as_deref());
     let mut waiting = false;
     let models = loop {
         let v = match get(base, "/v1/models", key, None, Duration::from_secs(10))
             .with_context(|| format!("no Spark server answers at {base}"))?
         {
             Answer::Ok(v) => v,
-            Answer::Refused(401) => bail!(
+            Answer::Refused(401, _) => bail!(
                 "the server at {base} needs an API key: pass --api-key KEY or set {KEY_ENV} (a key from its --api-keys file is best, as the agent can read it)"
             ),
-            Answer::Refused(n) => bail!("{base}/v1/models answered HTTP {n}"),
+            Answer::Refused(n, _) => bail!("{base}/v1/models answered HTTP {n}"),
         };
         let models = parse_models(&v).with_context(|| format!("{base} is not a Spark server"))?;
         // A model that is still loading is listed, but its context length is final only after the load.
-        if models.ids.is_empty()
-            || !matches!(
-                get(base, "/health", None, None, Duration::from_secs(10))?,
-                Answer::Refused(503)
-            )
-        {
+        if !matches!(
+            get(base, "/health", None, None, Duration::from_secs(10))?,
+            Answer::Refused(503, b) if b.contains("loading")
+        ) {
             break models;
         }
         if !waiting {
-            crate::say!("waiting for {base} to load {}", models.ids[0]);
+            crate::say!("waiting for {base} to load its model");
             waiting = true;
         }
         std::thread::sleep(Duration::from_millis(500));
     };
-    let p = provider(base, &models, key)?;
+    let Some((_, ctx)) = models.list.first() else {
+        bail!("{base} has no models this key can use; add one on its Settings page");
+    };
+    if let Some(n) = ctx.filter(|&n| n < 16384) {
+        crate::say!(
+            "warning: {base} gives its models a context of {n} tokens, little for a coding agent. Start it with a larger --ctx, such as {DEFAULT_CTX}"
+        );
+    }
     reachable(base, key, session)?;
-    Ok(p)
+    Ok(provider(base, &models, key))
 }
 
-/// Whether the default local address has a Spark server with a model loaded.
-pub fn local_server(key: Option<&str>) -> bool {
-    match get(DEFAULT_URL, "/v1/models", key, None, Duration::from_secs(2)) {
-        Ok(Answer::Ok(v)) => parse_models(&v).is_some_and(|m| !m.ids.is_empty()),
-        // A server that wants a key: `connect` says so.
-        Ok(Answer::Refused(n)) => n == 401,
-        Err(_) => false,
-    }
+/// A Spark server that already runs: the default local address, then the addresses in pibox's config file (its model
+/// lists are not used). `key` is for the local one, and for the others when the config has none.
+pub fn find(session: &Session, key: Option<String>) -> Option<Link> {
+    let local = (DEFAULT_URL.to_string(), None);
+    std::iter::once(local)
+        .chain(session.provider_addresses())
+        .map(|(url, own)| Link {
+            base: base_url(&url),
+            key: own.filter(|k| k != "none").or_else(|| key.clone()),
+        })
+        .find(|l| {
+            let key = l.key.as_deref();
+            match get(&l.base, "/v1/models", key, None, Duration::from_secs(2)) {
+                Ok(Answer::Ok(v)) => parse_models(&v).is_some(),
+                // Spark's answer to a missing or wrong key; `connect` explains it.
+                Ok(Answer::Refused(401, b)) => b.contains("Missing or wrong API key."),
+                _ => false,
+            }
+        })
 }
 
 /// A server on this machine's loopback address is a different name, and on Linux a different address, seen from the
@@ -237,8 +260,7 @@ fn random_key() -> anyhow::Result<String> {
 /// `spark serve` for one session: its own port, keys and log, stopped when dropped.
 pub struct Server {
     child: Child,
-    base: String,
-    key: String,
+    link: Link,
     /// Holds the log. Removed at the end unless the server failed.
     dir: PathBuf,
     failed: bool,
@@ -247,9 +269,16 @@ pub struct Server {
 impl Server {
     /// The server's command line. `engine` are the model and engine flags to pass on.
     pub fn args(addr: &str, keys: &Path, alias: &str, engine: &[OsString]) -> Vec<OsString> {
-        let mut a: Vec<OsString> = ["serve", "--addr", addr, "--no-webui", "--allowed-hosts"]
-            .map(OsString::from)
-            .into();
+        let mut a: Vec<OsString> = [
+            "serve",
+            "--addr",
+            addr,
+            "--no-webui",
+            "--keys-load-models",
+            "--allowed-hosts",
+        ]
+        .map(OsString::from)
+        .into();
         // `--api-key` without a value reads the admin key from the environment.
         a.extend([alias.into(), "--api-key".into(), "--api-keys".into()]);
         a.push(keys.into());
@@ -257,10 +286,12 @@ impl Server {
         a
     }
 
-    /// Starts the server and waits until its model is loaded. `stop`: a signal asked this process to end.
+    /// Starts the server and waits until it answers and, with `loads`, until its model is loaded. `stop`: a signal
+    /// asked this process to end.
     pub fn start(
         session: &Session,
         engine: &[OsString],
+        loads: bool,
         stop: &AtomicBool,
     ) -> anyhow::Result<Server> {
         let ip = if cfg!(target_os = "linux") {
@@ -305,12 +336,22 @@ impl Server {
         };
         let mut s = Server {
             child,
-            base: format!("http://{addr}"),
-            key,
+            link: Link {
+                base: format!("http://{addr}"),
+                key: Some(key),
+            },
             dir,
             failed: false,
         };
-        crate::say!("loading the model (log: {})", log.display());
+        crate::say!(
+            "{} (log: {})",
+            if loads {
+                "loading the model"
+            } else {
+                "starting a server; pi's /model lists your models, and the first message loads the chosen one"
+            },
+            log.display()
+        );
         let t0 = Instant::now();
         loop {
             if stop.load(Relaxed) {
@@ -323,19 +364,23 @@ impl Server {
                     tail(&String::from_utf8_lossy(&text), 15)
                 );
             }
-            if let Ok(Answer::Ok(_)) = get(&s.base, "/health", None, None, Duration::from_secs(2)) {
-                break;
+            match get(&s.link.base, "/health", None, None, Duration::from_secs(2)) {
+                Ok(Answer::Ok(_)) => break,
+                Ok(Answer::Refused(503, _)) if !loads => break,
+                _ => {}
             }
             std::thread::sleep(Duration::from_millis(200));
         }
         // The server has read it.
         let _ = std::fs::remove_file(&keys);
-        crate::say!("model ready in {:.0} s", t0.elapsed().as_secs_f64());
+        if loads {
+            crate::say!("model ready in {:.0} s", t0.elapsed().as_secs_f64());
+        }
         Ok(s)
     }
 
-    pub fn provider(&self, session: &Session) -> anyhow::Result<Provider> {
-        connect(&self.base, Some(&self.key), session)
+    pub fn link(&self) -> Link {
+        self.link.clone()
     }
 
     /// The server's exit status if it has ended, which it never should by itself.
@@ -386,12 +431,41 @@ fn terminate(child: &mut Child, wait: Duration) {
     let _ = child.wait();
 }
 
-/// Runs the container on this terminal and returns its exit code.
-pub fn run(session: &Session, stop: &AtomicBool) -> anyhow::Result<i32> {
+/// Sends the server's models whenever the list changes, until nobody listens. pi shows them when `/model` opens.
+fn watch(link: Link) -> Receiver<Models> {
+    let (tx, rx) = channel();
+    std::thread::spawn(move || {
+        let mut last = None;
+        loop {
+            // A server that is busy or away keeps the old list.
+            if let Ok(Answer::Ok(v)) = get(
+                &link.base,
+                "/v1/models",
+                link.key.as_deref(),
+                None,
+                Duration::from_secs(10),
+            ) && let Some(m) = parse_models(&v)
+                && !m.list.is_empty()
+                && last.as_ref() != Some(&m)
+            {
+                last = Some(m.clone());
+                if tx.send(m).is_err() {
+                    return;
+                }
+            }
+            std::thread::sleep(REFRESH);
+        }
+    });
+    rx
+}
+
+/// Runs the container on this terminal, keeping pi's model list up to date, and returns its exit code.
+pub fn run(session: &mut Session, link: Link, stop: &AtomicBool) -> anyhow::Result<i32> {
     let run = session.start()?;
     let mut c = run
         .spawn()
         .with_context(|| format!("cannot run {}", run.program))?;
+    let models = watch(link.clone());
     loop {
         if let Some(s) = c.try_wait()? {
             return Ok(s.code().unwrap_or(1));
@@ -399,6 +473,11 @@ pub fn run(session: &Session, stop: &AtomicBool) -> anyhow::Result<i32> {
         if stop.load(Relaxed) {
             terminate(&mut c, Duration::from_secs(15));
             return Ok(143);
+        }
+        if let Ok(m) = models.try_recv() {
+            session.use_provider(provider(&link.base, &m, link.key.as_deref()));
+            // On an error pi keeps the list it has.
+            let _ = session.write_models();
         }
         std::thread::sleep(Duration::from_millis(50));
     }
@@ -435,16 +514,24 @@ mod tests {
     #[test]
     fn models_of_a_server() {
         let v = json!({"data": [
+            {"id": "a", "owned_by": "spark", "loaded": true, "meta": {"n_ctx": 8192}},
+            {"id": "b", "owned_by": "spark", "loaded": false, "meta": {"n_ctx": 4096}}
+        ]});
+        let m = parse_models(&v).unwrap();
+        assert!(m.loaded);
+        assert_eq!(m.list, [("a".into(), Some(8192)), ("b".into(), Some(4096))]);
+        // An older server: the others get the loaded one's context.
+        let v = json!({"data": [
             {"id": "a", "owned_by": "spark", "meta": {"n_ctx": 8192}},
             {"id": "b", "owned_by": "spark"}
         ]});
         let m = parse_models(&v).unwrap();
-        assert_eq!((m.ids.len(), m.ctx), (2, Some(8192)));
-        // Files on disk, none of them loaded.
+        assert!(m.loaded && m.list[1].1 == Some(8192));
+        // Nothing loaded: pi's own default is used.
         let v = json!({"data": [{"id": "b", "owned_by": "spark"}]});
         let m = parse_models(&v).unwrap();
-        assert!(m.ids.is_empty());
-        assert!(provider("http://x", &m, None).is_err());
+        assert!(!m.loaded && m.list.len() == 1);
+        assert_eq!(provider("http://x", &m, None).model, None);
         assert_eq!(
             parse_models(&json!({"data": [{"id": "x", "owned_by": "vllm"}]})),
             None
@@ -454,16 +541,16 @@ mod tests {
     #[test]
     fn the_key_stays_out_of_the_settings() {
         let m = Models {
-            ids: vec!["a".into(), "b".into()],
-            ctx: Some(8192),
+            list: vec![("a".into(), Some(8192)), ("b".into(), None)],
+            loaded: true,
         };
-        let p = provider("http://pc:8080", &m, Some("s3cret")).unwrap();
-        assert_eq!(p.model, "a");
+        let p = provider("http://pc:8080", &m, Some("s3cret"));
+        assert_eq!(p.model.as_deref(), Some("a"));
         assert_eq!(p.settings["baseUrl"], "http://pc:8080/v1");
-        assert_eq!(p.settings["models"][1]["contextWindow"], 8192);
+        assert_eq!(p.settings["models"][0]["contextWindow"], 8192);
         assert!(!p.settings.to_string().contains("s3cret"));
         assert_eq!(p.env[KEY_ENV], "s3cret");
-        let p = provider("http://pc:8080", &m, None).unwrap();
+        let p = provider("http://pc:8080", &m, None);
         assert!(p.env.is_empty() && p.settings["apiKey"] == "none");
     }
 }

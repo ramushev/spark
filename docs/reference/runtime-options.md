@@ -903,8 +903,9 @@ chunk.
   `#`). Keys must be at least 16 characters, names and keys must not repeat, and the admin key must not be among
   them. A customer key authorizes `POST /v1/chat/completions`,
   `POST /v1/messages`, `POST /v1/messages/count_tokens` and `GET /v1/models`. It sees
-  only the loaded model in `/v1/models`, and the `model` of its requests never loads another one. The name goes into
-  the usage log.
+  only the loaded model in `/v1/models`, and the `model` of its requests never loads another one, unless the server
+  runs with `--keys-load-models`: then every key sees all models and can switch the loaded one. The name goes into the
+  usage log.
 - **Changing the key file.** The server reads the file again when it changes, and the next request uses the new
   keys; replies being generated go on. A file that cannot be read or does not parse keeps the old keys (the server
   log says why). A file with no keys removes all customer keys. Write a new file and rename it over the old one

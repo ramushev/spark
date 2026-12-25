@@ -238,6 +238,26 @@ impl Config {
         Some(json!({ "providers": providers }))
     }
 
+    /// `baseUrl` and key of each provider with `"api": "openai-completions"`.
+    /// A key that is a command, or reads a variable that is not set, is None.
+    pub fn provider_addresses(
+        &self,
+        env: &impl Fn(&str) -> Option<String>,
+    ) -> Vec<(String, Option<String>)> {
+        self.providers
+            .values()
+            .filter(|p| p["api"] == "openai-completions")
+            .filter_map(|p| {
+                let key = p["apiKey"].as_str().filter(|k| !k.starts_with('!'));
+                let key = key.and_then(|k| match env_source(k) {
+                    EnvSource::Literal(k) => Some(k),
+                    EnvSource::Host(name) => env(&name),
+                });
+                Some((p["baseUrl"].as_str()?.to_string(), key))
+            })
+            .collect()
+    }
+
     /// Host variables the providers read through `$NAME` in an `apiKey` or a
     /// header. pi resolves them in the container, so they have to be passed in.
     pub fn provider_env_refs(&self) -> BTreeSet<String> {
@@ -388,6 +408,24 @@ fn is_token(value: &str, extra: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn provider_addresses_and_keys() {
+        let config = parse(
+            r#"{"providers": {
+                "a": {"baseUrl": "http://pc/v1", "api": "openai-completions", "apiKey": "$K"},
+                "b": {"baseUrl": "http://b/v1", "api": "openai-completions", "apiKey": "!pass x"},
+                "c": {"baseUrl": "http://c", "api": "anthropic-messages"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            config.provider_addresses(&|n| (n == "K").then(|| "k1".to_string())),
+            [
+                ("http://pc/v1".to_string(), Some("k1".to_string())),
+                ("http://b/v1".to_string(), None)
+            ]
+        );
+    }
 
     #[test]
     fn the_example_parses() {
