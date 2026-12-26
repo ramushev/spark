@@ -219,7 +219,16 @@ fn tiny_model() -> Vec<u8> {
 fn starts_and_stops_a_server() {
     let e = Env::new("own");
     let o = e
-        .spark(&["pi", "--model", "../tiny.gguf", ".", "fix it", "--gpu"])
+        .spark(&[
+            "pi",
+            "--sandbox",
+            "docker",
+            "--model",
+            "../tiny.gguf",
+            ".",
+            "fix it",
+            "--gpu",
+        ])
         .output()
         .unwrap();
     let t = text(&o);
@@ -272,7 +281,15 @@ i=0; while [ $i -lt 40 ] && ! grep -A3 '"models"' "$models" | grep -q '"two"'; d
     )
     .unwrap();
     let o = e
-        .spark(&["pi", "--models-dir", "../models", "--ctx", "300"])
+        .spark(&[
+            "pi",
+            "--sandbox",
+            "docker",
+            "--models-dir",
+            "../models",
+            "--ctx",
+            "300",
+        ])
         .env("FAKE_RUN", e.root.join("steps"))
         .output()
         .unwrap();
@@ -320,7 +337,9 @@ fn finds_the_server_in_the_config() {
         ),
     )
     .unwrap();
-    let o = e.spark(&["pi", "--config", "../config.json"]).output();
+    let o = e
+        .spark(&["pi", "--sandbox", "docker", "--config", "../config.json"])
+        .output();
     let _ = p.kill();
     let _ = p.wait();
     let t = text(&o.unwrap());
@@ -339,10 +358,22 @@ fn uses_a_running_server() {
     let e = Env::new("url");
     let (mut open, url) = e.serve(&["--no-auth", "--ctx", "256"]);
     let (mut keyed, keyed_url) = e.serve(&["--api-key", "root-0123456789"]);
-    let a = e.spark(&["pi", "--url", &format!("{url}/v1/")]).output();
-    let b = e.spark(&["pi", "--url", &keyed_url]).output();
+    let a = e
+        .spark(&["pi", "--sandbox", "docker", "--url", &format!("{url}/v1/")])
+        .output();
+    let b = e
+        .spark(&["pi", "--sandbox", "docker", "--url", &keyed_url])
+        .output();
     let c = e
-        .spark(&["pi", "--url", &keyed_url, "--api-key", "root-0123456789"])
+        .spark(&[
+            "pi",
+            "--sandbox",
+            "docker",
+            "--url",
+            &keyed_url,
+            "--api-key",
+            "root-0123456789",
+        ])
         .output();
     for p in [&mut open, &mut keyed] {
         let _ = p.kill();
@@ -360,14 +391,20 @@ fn uses_a_running_server() {
 #[test]
 fn a_model_that_does_not_load_is_reported() {
     let e = Env::new("bad");
-    let o = e.spark(&["pi", "--model", "none.gguf"]).output().unwrap();
+    let o = e
+        .spark(&["pi", "--sandbox", "docker", "--model", "none.gguf"])
+        .output()
+        .unwrap();
     assert!(text(&o).contains("none.gguf"), "{}", text(&o));
     // The header is fine, so only the server finds out.
     let mut m = tiny_model();
     let at = m.windows(5).position(|w| w == b"qwen2").unwrap();
     m[at..at + 5].copy_from_slice(b"other");
     fs::write(e.root.join("odd.gguf"), m).unwrap();
-    let o = e.spark(&["pi", "--model", "../odd.gguf"]).output().unwrap();
+    let o = e
+        .spark(&["pi", "--sandbox", "docker", "--model", "../odd.gguf"])
+        .output()
+        .unwrap();
     assert_eq!(o.status.code(), Some(1));
     let t = text(&o);
     assert!(
@@ -377,6 +414,51 @@ fn a_model_that_does_not_load_is_reported() {
     assert!(!e.read("log").contains("run "), "no container was started");
 }
 
+/// The built-in sandbox with a script as pi: it reaches the server and its project, and nothing of the user's.
+#[test]
+fn the_built_in_sandbox_holds() {
+    let e = Env::new("native");
+    let pi = e.root.join("pi");
+    fs::create_dir_all(&pi).unwrap();
+    fs::write(e.root.join("home/secret"), "s3cret").unwrap();
+    let script = r#"#!/bin/sh
+echo "project=$(echo x > made && cat made)"
+echo "home=$(echo y > "$HOME/made" && cat "$HOME/made") tmp=$(echo z > "$TMPDIR/t" && cat "$TMPDIR/t")"
+cat ../home/secret; ls ../home; ls ..
+echo x > ../home/written; echo x >> ../home/secret; ln ../home/secret stolen; rm -f ../tiny.gguf
+echo "leak=$LEAK"
+base=$(sed -n 's|.*"baseUrl": "\(.*\)".*|\1|p' "$HOME/.pi/agent/models.json")
+echo "chat=$(curl -s -m 60 -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $SPARK_API_KEY" \
+  -H 'Content-Type: application/json' -d '{"messages":[{"role":"user","content":"hi"}],"max_tokens":2}' \
+  "$base/chat/completions")"
+echo "args=$*"
+exit 7
+"#;
+    fs::write(pi.join("pi"), script).unwrap();
+    fs::set_permissions(pi.join("pi"), fs::Permissions::from_mode(0o755)).unwrap();
+    let o = e
+        .spark(&["pi", "--model", "../tiny.gguf", ".", "hello"])
+        .env("SPARK_PI_DIR", &pi)
+        .env("LEAK", "s3cret")
+        .output()
+        .unwrap();
+    let t = text(&o);
+    // A test run that is sandboxed itself, or an old kernel.
+    if t.contains("the built-in sandbox does not work here") {
+        assert!(!t.contains("args="), "pi ran without a sandbox: {t}");
+        return eprintln!("SKIP: {t}");
+    }
+    assert_eq!(o.status.code(), Some(7), "{t}");
+    for want in ["project=x", "home=y tmp=z", "leak=\n", "chat=200", "hello"] {
+        assert!(t.contains(want), "{want}: {t}");
+    }
+    assert!(!t.contains("s3cret") && !t.contains("tiny.gguf\n"), "{t}");
+    assert_eq!(e.read("home/secret"), "s3cret");
+    assert!(!e.root.join("home/written").exists());
+    assert!(e.root.join("tiny.gguf").exists());
+    assert_eq!(e.read("project/stolen"), "");
+}
+
 /// A signal to `spark pi` alone (not to the terminal's whole group) still stops the server.
 #[test]
 fn sigterm_stops_the_server() {
@@ -384,7 +466,7 @@ fn sigterm_stops_the_server() {
     let d = e.root.join("docker");
     fs::write(&d, FAKE_DOCKER.replace("exit 7", "exec sleep 60")).unwrap();
     let mut p = e
-        .spark(&["pi", "--model", "../tiny.gguf"])
+        .spark(&["pi", "--sandbox", "docker", "--model", "../tiny.gguf"])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()

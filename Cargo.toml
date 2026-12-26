@@ -63,6 +63,8 @@ base64 = "0.22"
 pibox = { path = "crates/pibox" }
 # Keys for the server that `spark pi` starts. The version ring already pulls in.
 getrandom = "0.2"
+# Checks the pi that `spark pi` downloads. rustls (ureq) already uses it.
+ring = "0.17"
 
 [profile.release]
 opt-level = 3

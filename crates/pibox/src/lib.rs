@@ -15,5 +15,5 @@ pub mod session;
 
 pub use cli::Options;
 pub use error::{Error, Result};
-pub use runtime::Invocation;
-pub use session::{Provider, Session};
+pub use runtime::{Invocation, Running};
+pub use session::{Provider, Session, data_dir, host_env};

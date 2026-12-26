@@ -1,17 +1,18 @@
-//! `spark pi`: the pi coding agent in a container (the `pibox` crate), connected to a Spark server.
+//! `spark pi`: the pi coding agent in a sandbox (the `pibox` crate), connected to a Spark server. The sandbox is the
+//! one the system has built in, with a pi this module downloads, or a Docker container.
 //!
 //! The server is one that already runs, here or on another machine, or a private one started for the session. A
 //! private server is a child process with keys of its own: pi gets a customer key, which reaches only the chat API and
-//! the model list, so the agent can load a listed model but cannot call the MCP tools that run outside the container.
+//! the model list, so the agent can load a listed model but cannot call the MCP tools that run outside the sandbox.
 
 use anyhow::{Context, bail, ensure};
-use pibox::{Provider, Session, config::rewrite_loopback};
+use pibox::{Provider, Session, config::rewrite_loopback, runtime::Signals};
 use serde_json::{Value, json};
 use std::ffi::OsString;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+use std::sync::atomic::Ordering::Relaxed;
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
@@ -27,6 +28,122 @@ const REFRESH: Duration = Duration::from_secs(5);
 
 /// The variable that holds pi's key in the container.
 const KEY_ENV: &str = "SPARK_API_KEY";
+
+/// The pi that runs in the built-in sandbox, with the SHA-256 of its release files. A new version comes with a new
+/// Spark, so nothing that was not checked is ever run.
+pub const PI_VERSION: &str = "1.12.0";
+const PI_FILES: &[(&str, &str, &str, &str)] = &[
+    (
+        "macos",
+        "aarch64",
+        "pi-darwin-arm64.tar.gz",
+        "fbf4a8baf545d3f020c75f69bc4a4222ccad5c30a526c17d54716d7c7069f208",
+    ),
+    (
+        "macos",
+        "x86_64",
+        "pi-darwin-x64.tar.gz",
+        "9f80ba641a765dbc97279397f41b635e0a2888094fca70031c132852756e6bcb",
+    ),
+    (
+        "linux",
+        "x86_64",
+        "pi-linux-x64.tar.gz",
+        "993e539ef8b49a0b90e6ea2bf343521af1f340917e4bbeef66c30b71711a0966",
+    ),
+    (
+        "linux",
+        "aarch64",
+        "pi-linux-arm64.tar.gz",
+        "5c3c02ebf6df79153b7dba9642b57f42868e00bc6439f43c258b80bb6ac270b7",
+    ),
+    (
+        "windows",
+        "x86_64",
+        "pi-windows-x64.zip",
+        "e5a6085dabaeb534bf3893efab2976c56513dc14b61434e8e70c62af624950ee",
+    ),
+    (
+        "windows",
+        "aarch64",
+        "pi-windows-arm64.zip",
+        "db7358c9f332f7e722cc9fc5a28c399e9943cecac97562cb0a96e956890a29c1",
+    ),
+];
+
+/// Where pi is unpacked: `SPARK_PI_DIR` for one the user put there, else a folder for this version.
+pub fn pi_dir() -> anyhow::Result<PathBuf> {
+    if let Some(d) = std::env::var_os("SPARK_PI_DIR").filter(|d| !d.is_empty()) {
+        return Ok(PathBuf::from(d));
+    }
+    Ok(pibox::data_dir(&pibox::host_env)?
+        .join("pi")
+        .join(PI_VERSION))
+}
+
+/// Downloads pi into `dir` unless it is there. `fresh` replaces it.
+pub fn install(dir: &Path, fresh: bool) -> anyhow::Result<()> {
+    let exe = format!("pi{}", std::env::consts::EXE_SUFFIX);
+    let own = std::env::var_os("SPARK_PI_DIR").is_none_or(|d| d.is_empty());
+    if dir.join(&exe).is_file() && !(fresh && own) {
+        return Ok(());
+    }
+    ensure!(own, "SPARK_PI_DIR has no {exe}: {}", dir.display());
+    let (os, arch) = (std::env::consts::OS, std::env::consts::ARCH);
+    let (_, _, file, sum) = PI_FILES
+        .iter()
+        .find(|f| f.0 == os && f.1 == arch)
+        .with_context(|| format!("pi has no release for {os} on {arch}; use --sandbox docker"))?;
+    let url =
+        format!("https://github.com/earendil-works/pi/releases/download/v{PI_VERSION}/{file}");
+    crate::say!("downloading pi {PI_VERSION} (once, about 60 MB)");
+    let get = || -> anyhow::Result<Vec<u8>> {
+        let mut r = ureq::get(&url).call()?;
+        Ok(r.body_mut().with_config().limit(512 << 20).read_to_vec()?)
+    };
+    let data = get().with_context(|| format!("downloading {url}"))?;
+    let got = ring::digest::digest(&ring::digest::SHA256, &data);
+    let got: String = got.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    ensure!(
+        got == *sum,
+        "{url} is not the file this Spark was made for (SHA-256 {got}); it was not used"
+    );
+
+    // Unpacked next to its place and moved there whole.
+    let parent = dir.parent().context("pi's folder has no parent")?;
+    let tmp = parent.join(format!(".new-{}", std::process::id()));
+    let unpack = || -> anyhow::Result<()> {
+        std::fs::create_dir_all(&tmp)?;
+        std::fs::write(tmp.join(file), &data)?;
+        // Windows has had this tar, which reads zip files too, since 2018. Another one on PATH may not.
+        let tar = match std::env::var_os("SystemRoot").filter(|_| cfg!(windows)) {
+            Some(root) => PathBuf::from(root).join("System32").join("tar.exe"),
+            None => "tar".into(),
+        };
+        let status = Command::new(&tar)
+            .args(["-xf", file])
+            .current_dir(&tmp)
+            .status()
+            .with_context(|| format!("cannot run {}", tar.display()))?;
+        ensure!(status.success(), "unpacking {file} failed ({status})");
+        std::fs::remove_file(tmp.join(file))?;
+        // The zip has the files at its top, the others in a folder.
+        let inner = if cfg!(windows) {
+            tmp.clone()
+        } else {
+            tmp.join("pi")
+        };
+        ensure!(inner.join(&exe).is_file(), "{file} has no {exe}");
+        if dir.exists() {
+            std::fs::remove_dir_all(dir)?;
+        }
+        std::fs::rename(&inner, dir)?;
+        Ok(())
+    };
+    let r = unpack().with_context(|| format!("installing pi in {}", dir.display()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    r
+}
 
 /// The models a server offers, the loaded one first, each with its context length.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -106,6 +223,14 @@ pub struct Link {
     pub key: Option<String>,
 }
 
+/// Ends the waiting for a server when the user asks for it.
+fn go_on(signals: &Signals) -> anyhow::Result<()> {
+    if signals.stop.load(Relaxed) || signals.interrupt.load(Relaxed) {
+        bail!("stopped");
+    }
+    Ok(())
+}
+
 enum Answer {
     Ok(Value),
     Refused(u16, String),
@@ -141,8 +266,8 @@ fn get(
     }
 }
 
-/// The settings for the server of `link`, once it is ready for pi.
-pub fn connect(link: &Link, session: &Session) -> anyhow::Result<Provider> {
+/// The models of the server of `link`, once it is ready for pi.
+pub fn connect(link: &Link, session: &Session, signals: &Signals) -> anyhow::Result<Models> {
     let (base, key) = (&link.base, link.key.as_deref());
     let mut waiting = false;
     let models = loop {
@@ -167,6 +292,7 @@ pub fn connect(link: &Link, session: &Session) -> anyhow::Result<Provider> {
             crate::say!("waiting for {base} to load its model");
             waiting = true;
         }
+        go_on(signals)?;
         std::thread::sleep(Duration::from_millis(500));
     };
     let Some((_, ctx)) = models.list.first() else {
@@ -178,7 +304,7 @@ pub fn connect(link: &Link, session: &Session) -> anyhow::Result<Provider> {
         );
     }
     reachable(base, key, session)?;
-    Ok(provider(base, &models, key))
+    Ok(models)
 }
 
 /// A Spark server that already runs: the default local address, then the addresses in pibox's config file (its model
@@ -286,13 +412,12 @@ impl Server {
         a
     }
 
-    /// Starts the server and waits until it answers and, with `loads`, until its model is loaded. `stop`: a signal
-    /// asked this process to end.
+    /// Starts the server and waits until it answers and, with `loads`, until its model is loaded.
     pub fn start(
         session: &Session,
         engine: &[OsString],
         loads: bool,
-        stop: &AtomicBool,
+        signals: &Signals,
     ) -> anyhow::Result<Server> {
         let ip = if cfg!(target_os = "linux") {
             bridge_address(session)
@@ -314,18 +439,21 @@ impl Server {
         let spawned = (|| {
             std::fs::write(&keys, format!("pi {key}\n"))?;
             let out = std::fs::File::create(&log)?;
-            Command::new(std::env::current_exe()?)
-                .args(Self::args(
-                    &addr,
-                    &keys,
-                    session.runtime().host_alias(),
-                    engine,
-                ))
-                .env(KEY_ENV, admin)
-                .stdin(Stdio::null())
-                .stdout(out.try_clone()?)
-                .stderr(out)
-                .spawn()
+            let mut c = Command::new(std::env::current_exe()?);
+            // Ctrl-C in the sandbox is not for the server.
+            #[cfg(unix)]
+            std::os::unix::process::CommandExt::process_group(&mut c, 0);
+            c.args(Self::args(
+                &addr,
+                &keys,
+                session.runtime().host_alias(),
+                engine,
+            ))
+            .env(KEY_ENV, admin)
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out)
+            .spawn()
         })();
         let child = match spawned {
             Ok(c) => c,
@@ -354,9 +482,7 @@ impl Server {
         );
         let t0 = Instant::now();
         loop {
-            if stop.load(Relaxed) {
-                bail!("stopped");
-            }
+            go_on(signals)?;
             if let Some(status) = s.exited() {
                 let text = std::fs::read(&log).unwrap_or_default();
                 bail!(
@@ -459,8 +585,14 @@ fn watch(link: Link) -> Receiver<Models> {
     rx
 }
 
-/// Runs the container on this terminal, keeping pi's model list up to date, and returns its exit code.
-pub fn run(session: &mut Session, link: Link, stop: &AtomicBool) -> anyhow::Result<i32> {
+/// Runs the sandbox on this terminal, keeping pi's model list up to date, and returns its exit code. `inside` is the
+/// server's address as pi uses it.
+pub fn run(
+    session: &mut Session,
+    link: Link,
+    inside: &str,
+    signals: &Signals,
+) -> anyhow::Result<i32> {
     let run = session.start()?;
     let mut c = run
         .spawn()
@@ -468,14 +600,15 @@ pub fn run(session: &mut Session, link: Link, stop: &AtomicBool) -> anyhow::Resu
     let models = watch(link.clone());
     loop {
         if let Some(s) = c.try_wait()? {
-            return Ok(s.code().unwrap_or(1));
+            return Ok(s);
         }
-        if stop.load(Relaxed) {
-            terminate(&mut c, Duration::from_secs(15));
+        if signals.stop.load(Relaxed) {
+            c.stop(Duration::from_secs(15));
             return Ok(143);
         }
+        c.follow_terminal(signals.interrupt.swap(false, Relaxed));
         if let Ok(m) = models.try_recv() {
-            session.use_provider(provider(&link.base, &m, link.key.as_deref()));
+            session.use_provider(provider(inside, &m, link.key.as_deref()));
             // On an error pi keeps the list it has.
             let _ = session.write_models();
         }

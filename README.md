@@ -60,8 +60,9 @@ acceleration, or run `spark interface` for guided model and device selection. Us
 
 ## Coding agent
 
-`spark pi` runs the [pi](https://github.com/earendil-works/pi) coding agent in a Docker container with your folder
-mounted, connected to Spark. It needs Docker; the first run builds the container image.
+`spark pi` runs the [pi](https://github.com/earendil-works/pi) coding agent in a sandbox that can change only your
+folder, connected to Spark. The sandbox is the one built into Windows, macOS or Linux, so there is nothing to install;
+the first run downloads pi (about 60 MB).
 
 ```sh
 spark pi --gpu .                                         # the current folder

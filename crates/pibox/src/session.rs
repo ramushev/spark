@@ -106,7 +106,8 @@ pub fn main(argv: Vec<OsString>) -> Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn host_env(name: &str) -> Option<String> {
+/// A variable of this process.
+pub fn host_env(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
@@ -171,13 +172,25 @@ impl Session {
             check_project(&project, config::home_dir(&env).as_deref())?;
         }
         let project_str = utf8(&project)?;
-        let workdir = container_path(&project_str)?;
+        let workdir = if options.native.is_some() {
+            project_str.clone()
+        } else {
+            container_path(&project_str)?
+        };
 
         let config = match config::locate(options.config.as_deref(), &env) {
             Some((path, required)) => config::load(&path, required)?.unwrap_or_default(),
             None => Config::default(),
         };
-        let runtime = runtime::select(&config.sandbox.runtime, &env)?;
+        let data = data_dir(&env)?;
+        let runtime = match &options.native {
+            Some(pi) => {
+                create_private_dir(&data)
+                    .map_err(|e| Error::new(format!("cannot create {}: {e}", data.display())))?;
+                Box::new(runtime::Native::new(pi.clone(), data.clone(), &env)?)
+            }
+            None => runtime::select(&config.sandbox.runtime, &env)?,
+        };
 
         let dockerfile = match &config.sandbox.dockerfile {
             Some(path) => fs::read_to_string(path)
@@ -185,7 +198,12 @@ impl Session {
             None => image::DOCKERFILE.to_string(),
         };
         let image = ImageSpec::new(dockerfile, &config.sandbox, &HostUser::current());
-        let home = data_dir(&env)?.join("home");
+        // Programs the agent installs in the container's home do not run on another system.
+        let home = data.join(if options.native.is_some() {
+            "home-native"
+        } else {
+            "home"
+        });
         Ok(Self {
             options,
             args,
@@ -239,7 +257,7 @@ impl Session {
             env,
             extra_args: self.config.sandbox.run_args.clone(),
             command: if self.options.shell {
-                shell_command(args)
+                shell_command(args, self.runtime.native().is_some())
             } else {
                 pi_command(self.config.model.as_deref(), args)
             },
@@ -248,6 +266,11 @@ impl Session {
 
     /// The commands a run would use, for `--dry-run`.
     pub fn describe(&self) -> String {
+        if self.runtime.native().is_some() {
+            let run = self.invocation();
+            let policy = run.confine.as_ref().map(|p| format!("# {p:?}\n"));
+            return format!("{}{}\n", policy.unwrap_or_default(), run.display());
+        }
         format!(
             "# image {} ({}; built when missing)\n{} <<'DOCKERFILE'\n{}DOCKERFILE\n{}\n",
             self.image.tag,
@@ -260,10 +283,51 @@ impl Session {
         )
     }
 
-    /// Checks that the runtime answers, and builds the image when it is missing.
+    /// Checks that the runtime answers, and builds the image when it is missing. The built-in sandbox is tried out.
     pub fn prepare(&self) -> Result<()> {
+        if let Some(native) = self.runtime.native() {
+            let tmp = self.home.join("tmp");
+            create_private_dir(&tmp)
+                .map_err(|e| Error::new(format!("cannot create {}: {e}", tmp.display())))?;
+            if cfg!(windows) {
+                self.prefer_powershell()?;
+            }
+            return native.check(&self.project_str, &self.home_str);
+        }
         probe(self.runtime.as_ref())?;
         ensure_image(self.runtime.as_ref(), &self.image, self.options.rebuild)
+    }
+
+    /// The address to give pi for the server at `base`: another one when the sandbox cannot reach it directly.
+    pub fn route(&mut self, base: &str) -> Result<String> {
+        match self.runtime.native_mut() {
+            Some(native) => native.route(&self.project_str, base),
+            None => Ok(base.to_string()),
+        }
+    }
+
+    /// Git Bash does not run in an AppContainer, and may not be installed. Leaves a choice of tools the user made.
+    fn prefer_powershell(&self) -> Result<()> {
+        let dir = agent_dir(&self.home)?;
+        let path = dir.join("settings.json");
+        let mut settings = match fs::read_to_string(&path) {
+            Ok(text) => match serde_json::from_str(&text) {
+                Ok(serde_json::Value::Object(map)) => map,
+                // pi reports it.
+                _ => return Ok(()),
+            },
+            Err(_) => serde_json::Map::new(),
+        };
+        if settings.contains_key("defaultTools") {
+            return Ok(());
+        }
+        settings.insert(
+            "defaultTools".into(),
+            serde_json::json!(["-bash", "+powershell"]),
+        );
+        let text = serde_json::to_string_pretty(&settings).expect("JSON values serialize") + "\n";
+        write_private(&path, &text)
+            .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))
     }
 
     /// Writes pi's `models.json` and returns the command that runs the container.
@@ -333,7 +397,7 @@ fn check_project(project: &Path, home: Option<&Path>) -> Result<()> {
 
 /// `canonicalize`, but without the `\\?\` prefix it puts on Windows paths,
 /// which container runtimes do not take.
-fn canonical(path: &Path) -> io::Result<PathBuf> {
+pub(crate) fn canonical(path: &Path) -> io::Result<PathBuf> {
     let path = path.canonicalize()?;
     Ok(match path.to_str() {
         Some(s) if s.starts_with(r"\\?\") => PathBuf::from(strip_verbatim(s)),
@@ -379,7 +443,7 @@ fn windows_container_path(path: &str) -> Result<String> {
 
 /// Where pibox keeps the container's home: `$PIBOX_DATA_DIR`, else
 /// `$XDG_DATA_HOME/pibox`, else `~/.local/share/pibox`.
-fn data_dir(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
+pub fn data_dir(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
     if let Some(dir) = env(DATA_DIR_ENV).filter(|d| !d.is_empty()) {
         if !Path::new(&dir).is_absolute() {
             return Err(Error::new(format!(
@@ -400,10 +464,7 @@ fn data_dir(env: &impl Fn(&str) -> Option<String>) -> Result<PathBuf> {
 /// Create the home folder (and pi's folder in it, so the runtime does not
 /// create it as root) and write pi's models.json from the config.
 fn prepare_home(home: &Path, models: Option<&serde_json::Value>) -> Result<()> {
-    let agent_dir = home.join(".pi").join("agent");
-    create_private_dir(&agent_dir)
-        .map_err(|e| Error::new(format!("cannot create {}: {e}", agent_dir.display())))?;
-
+    let agent_dir = agent_dir(home)?;
     if let Some(models) = models {
         let path = agent_dir.join("models.json");
         let text = serde_json::to_string_pretty(models).expect("JSON values serialize") + "\n";
@@ -411,6 +472,18 @@ fn prepare_home(home: &Path, models: Option<&serde_json::Value>) -> Result<()> {
             .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))?;
     }
     Ok(())
+}
+
+/// pi's folder in the home folder. The agent can write there, so a link it left in the way is not followed.
+fn agent_dir(home: &Path) -> Result<PathBuf> {
+    let dir = home.join(".pi").join("agent");
+    let fail = |e: io::Error| Error::new(format!("cannot create {}: {e}", dir.display()));
+    create_private_dir(&dir).map_err(fail)?;
+    let expected = canonical(home).map_err(fail)?.join(".pi").join("agent");
+    if canonical(&dir).map_err(fail)? != expected {
+        return Err(fail(io::Error::other("it is a link to another folder")));
+    }
+    Ok(dir)
 }
 
 /// Create a folder, and its parents, that only its owner can open. (On
@@ -427,7 +500,9 @@ fn create_private_dir(dir: &Path) -> io::Result<()> {
 fn write_private(path: &Path, text: &str) -> io::Result<()> {
     let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    // A new file: the agent may have left a link with this name.
+    let _ = fs::remove_file(&tmp);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     options.mode(0o600);
     let mut file = options.open(&tmp)?;
@@ -544,8 +619,10 @@ fn pi_command(model: Option<&str>, args: Vec<String>) -> Vec<String> {
     command
 }
 
-fn shell_command(args: Vec<String>) -> Vec<String> {
-    if args.is_empty() {
+fn shell_command(args: Vec<String>, native: bool) -> Vec<String> {
+    if args.is_empty() && native && cfg!(windows) {
+        vec!["powershell.exe".into(), "-NoLogo".into()]
+    } else if args.is_empty() {
         vec!["bash".into(), "-l".into()]
     } else {
         args
@@ -652,9 +729,9 @@ mod tests {
 
     #[test]
     fn shell_runs_bash_or_the_given_command() {
-        assert_eq!(shell_command(vec![]), strings(&["bash", "-l"]));
+        assert_eq!(shell_command(vec![], false), strings(&["bash", "-l"]));
         assert_eq!(
-            shell_command(strings(&["npm", "test"])),
+            shell_command(strings(&["npm", "test"]), false),
             strings(&["npm", "test"])
         );
     }

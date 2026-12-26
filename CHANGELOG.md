@@ -2,8 +2,10 @@
 
 ## Unreleased
 
-- `spark pi` runs the pi coding agent in a Docker container, connected to a running Spark server or to one it starts for
+- `spark pi` runs the pi coding agent in a sandbox, connected to a running Spark server or to one it starts for
   the session. `/model` in pi lists the models Spark has, and Spark loads the one you pick. pibox is now part of this repository (`crates/pibox`) and still builds as a command of its own.
+  The sandbox is the one built into Windows (AppContainer), macOS (Seatbelt) or Linux (Landlock and seccomp), with nothing
+  to install; `--sandbox docker` uses a container.
   [Coding agent](docs/USAGE.md#coding-agent)
 - `spark serve --keys-load-models` lets the keys of `--api-keys` list the server's other models and load one by naming
   it in a chat. `/v1/models` marks the loaded model with `loaded`.

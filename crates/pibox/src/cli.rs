@@ -47,6 +47,9 @@ pub struct Options {
     pub dry_run: bool,
     pub allow_any_dir: bool,
     pub config: Option<PathBuf>,
+    /// The folder of an unpacked pi release: run it in the built-in sandbox
+    /// instead of a container. Not an option of the `pibox` command.
+    pub native: Option<PathBuf>,
 }
 
 #[derive(Debug, PartialEq, Eq)]

@@ -1690,6 +1690,13 @@ fn json_out_path(s: &str) -> Result<PathBuf, String> {
     }
 }
 
+/// Where `spark pi` runs pi.
+#[derive(clap::ValueEnum, Clone, Copy, Debug, PartialEq)]
+enum SandboxArg {
+    Builtin,
+    Docker,
+}
+
 #[derive(Subcommand)]
 enum Cmd {
     /// Print model config and tensor type histogram.
@@ -1903,7 +1910,8 @@ enum Cmd {
         #[arg(long)]
         models_dir: Option<PathBuf>,
     },
-    /// Run the pi coding agent in a Docker container with a folder mounted, connected to Spark.
+    /// Run the pi coding agent in a sandbox that can change only one folder, connected to Spark.
+    /// The sandbox is the one built into Windows, macOS or Linux; nothing has to be installed.
     /// pi's /model lists the models Spark has and loads the one you pick. Without --model or --url it uses the Spark
     /// server on 127.0.0.1:8080, else one named in pibox's config file, else it starts one for the models folder.
     /// Spark's flags go before DIR; everything after DIR goes to pi.
@@ -1926,7 +1934,10 @@ enum Cmd {
         /// Run a shell in the sandbox, or the command after DIR, instead of pi.
         #[arg(long)]
         shell: bool,
-        /// Rebuild the sandbox image, with the latest pi.
+        /// The sandbox: the system's own, or a Docker container.
+        #[arg(long, value_enum, default_value_t = SandboxArg::Builtin)]
+        sandbox: SandboxArg,
+        /// Download pi again. With --sandbox docker: rebuild the image, with the latest pi.
         #[arg(long)]
         rebuild: bool,
         /// Allow DIR to be /, your home directory, a folder that contains it, or a system folder.
@@ -1935,7 +1946,7 @@ enum Cmd {
         /// The sandbox's config file [default: $PIBOX_CONFIG, else ~/.config/pibox/config.json].
         #[arg(long, value_name = "FILE")]
         config: Option<PathBuf>,
-        /// Print the container commands instead of running them. Starts no server.
+        /// Print the sandbox's command instead of running it. Starts no server.
         #[arg(long)]
         dry_run: bool,
         #[command(flatten)]
@@ -2025,6 +2036,16 @@ enum CalibrateSub {
 }
 
 fn main() {
+    // `spark pi` starts this program again inside its Windows sandbox.
+    #[cfg(windows)]
+    {
+        let args: Vec<String> = std::env::args_os()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        if args.get(1).is_some_and(|a| a == pibox::runtime::HELPER) {
+            pibox::runtime::windows::helper(&args[2..]);
+        }
+    }
     no_power_throttling();
     if let Err(e) = start() {
         say!("error: {e:#}");
@@ -3348,6 +3369,7 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
             models_dir,
             api_key,
             shell,
+            sandbox,
             rebuild,
             allow_any_dir,
             config,
@@ -3361,7 +3383,15 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 .first()
                 .is_some_and(|a| !a.starts_with('-'))
                 .then(|| args.remove(0));
+            let native = match sandbox {
+                SandboxArg::Builtin => Some(pi::pi_dir()?),
+                SandboxArg::Docker => None,
+            };
+            if let Some(dir) = native.as_ref().filter(|_| !dry_run) {
+                pi::install(dir, rebuild)?;
+            }
             let options = pibox::Options {
+                native,
                 shell,
                 rebuild,
                 dry_run,
@@ -3430,20 +3460,22 @@ fn run(cmd: Cmd) -> anyhow::Result<()> {
                 return Ok(());
             }
             session.prepare()?;
-            let stop = on_sigterm();
+            let signals = pibox::runtime::signals();
             let (mut server, link) = match running {
                 Some(link) => {
                     say!("using the Spark server at {}", link.base);
                     (None, link)
                 }
                 None => {
-                    let s = pi::Server::start(&session, &flags, model.is_some(), stop)?;
+                    let s = pi::Server::start(&session, &flags, model.is_some(), signals)?;
                     let link = s.link();
                     (Some(s), link)
                 }
             };
-            session.use_provider(pi::connect(&link, &session)?);
-            let code = pi::run(&mut session, link, stop);
+            let models = pi::connect(&link, &session, signals)?;
+            let inside = session.route(&link.base)?;
+            session.use_provider(pi::provider(&inside, &models, link.key.as_deref()));
+            let code = pi::run(&mut session, link, &inside, signals);
             if let Some(s) = &mut server
                 && let Some(status) = s.exited()
             {
