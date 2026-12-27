@@ -50,6 +50,16 @@ const KEPT_ENV: &[&str] = &[
     "USERNAME",
 ];
 
+/// Code that Bun, and so pi, runs first in the Windows sandbox, and its place in the home folder.
+pub const REALPATH: &str = include_str!("realpath.js");
+pub const REALPATH_FILE: &str = ".realpath.cjs";
+
+/// `BUN_OPTIONS` that loads `file`. Quoted as a whole, the only way Bun takes a path with spaces.
+fn preload(file: &Path) -> String {
+    let file = file.to_string_lossy().replace('\\', "/");
+    format!("\"--preload={file}\"")
+}
+
 /// What a sandboxed command may do with files. Everything else is refused.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Policy {
@@ -257,6 +267,7 @@ impl Native {
             set("LOCALAPPDATA", at("AppData/Local"));
             set("TEMP", at("tmp"));
             set("TMP", at("tmp"));
+            set("BUN_OPTIONS", preload(&home.join(REALPATH_FILE)));
         } else {
             set("TMPDIR", at("tmp"));
             set("SHELL", "/bin/bash".into());
@@ -446,6 +457,14 @@ const BASE_PROFILE: &str = r#"(version 1)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preload_is_one_quoted_flag() {
+        assert_eq!(
+            preload(Path::new(r"C:\Users\A B\.realpath.cjs")),
+            r#""--preload=C:/Users/A B/.realpath.cjs""#
+        );
+    }
 
     #[cfg(unix)]
     fn native(home: &Path, path: &str) -> Native {

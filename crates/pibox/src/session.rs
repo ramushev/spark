@@ -291,6 +291,9 @@ impl Session {
                 .map_err(|e| Error::new(format!("cannot create {}: {e}", tmp.display())))?;
             if cfg!(windows) {
                 self.prefer_powershell()?;
+                let path = self.home.join(runtime::native::REALPATH_FILE);
+                write_private(&path, runtime::native::REALPATH)
+                    .map_err(|e| Error::new(format!("cannot write {}: {e}", path.display())))?;
             }
             return native.check(&self.project_str, &self.home_str);
         }

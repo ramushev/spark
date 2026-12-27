@@ -8,7 +8,7 @@
 mod docker;
 #[cfg(target_os = "linux")]
 mod landlock;
-mod native;
+pub mod native;
 #[cfg(any(windows, test))]
 mod relay;
 #[cfg(windows)]

@@ -39,7 +39,7 @@ spark pi --shell . npm test                    # a command in the same sandbox
 - The agent uses the programs installed on this computer, from the system's folders and those on `PATH`, and cannot change them. It gets none of your environment variables except those in the config file's `sandbox.env`.
 - Its home folder is `~/.local/share/pibox/home-native`. Temporary files belong in its `tmp` (`TMPDIR`, `TEMP`), not in `/tmp`.
 - It cannot use Unix sockets of services, so the `docker` command does not work in it.
-- On Windows the agent runs PowerShell instead of Bash, because Git Bash does not run in an AppContainer. The project must be on an NTFS disk. Spark adds an entry for the sandbox to the permissions of the project folder, of the folders on `PATH` that you own and of its own program file; the entries stay and give access to nothing else. A program in the sandbox cannot reach servers on this computer other than Spark's `/v1/`.
+- On Windows the agent runs PowerShell instead of Bash, because Git Bash does not run in an AppContainer. The project must be on an NTFS disk. pi and other Bun programs in it run with a small patch (`BUN_OPTIONS`), because the sandbox may not look at `C:\` itself. Spark adds an entry for the sandbox to the permissions of the project folder, of the folders on `PATH` that you own and of its own program file; the entries stay and give access to nothing else. A program in the sandbox cannot reach servers on this computer other than Spark's `/v1/`.
 
 `--sandbox docker` runs pi in a Docker container instead, with Bash, compilers and packages of its own. That separates it more from this computer, and suits code you do not trust.
 

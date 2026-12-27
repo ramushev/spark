@@ -26,7 +26,7 @@ use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::Pipes::*;
 use windows_sys::Win32::System::Threading::*;
 
-use super::native::Policy;
+use super::native::{Policy, REALPATH_FILE};
 use super::{Invocation, relay};
 
 const READ: u32 = FILE_GENERIC_READ | FILE_GENERIC_EXECUTE;
@@ -638,7 +638,22 @@ fn start(port: &str, pipe: &str, program: &str, args: &[&str]) -> io::Result<i32
             }
         });
     }
-    let status = Command::new(program).args(args).status()?;
+    let mut command = Command::new(program);
+    command.args(args);
+    // pi does not start at all if Bun cannot load the file named there.
+    if Path::new(program).ends_with("pi.exe") {
+        let tried = Command::new(program)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()?;
+        if !tried.success() {
+            eprintln!("warning: pi cannot load {REALPATH_FILE}; it may find no models");
+            command.env_remove("BUN_OPTIONS");
+        }
+    }
+    let status = command.status()?;
     Ok(status.code().unwrap_or(1))
 }
 
