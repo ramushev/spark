@@ -135,6 +135,7 @@ impl Conn {
             }
             Spec::Http { url, headers } => {
                 let agent = ureq::Agent::config_builder()
+                    .tls_config(crate::tls::config())
                     .timeout_connect(Some(Duration::from_secs(30)))
                     .timeout_global(Some(timeout))
                     .http_status_as_error(false)

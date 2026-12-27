@@ -98,7 +98,11 @@ pub fn install(dir: &Path, fresh: bool) -> anyhow::Result<()> {
         format!("https://github.com/earendil-works/pi/releases/download/v{PI_VERSION}/{file}");
     crate::say!("downloading pi {PI_VERSION} (once, about 60 MB)");
     let get = || -> anyhow::Result<Vec<u8>> {
-        let mut r = ureq::get(&url).call()?;
+        let agent: ureq::Agent = ureq::Agent::config_builder()
+            .tls_config(crate::tls::config())
+            .build()
+            .into();
+        let mut r = agent.get(&url).call()?;
         Ok(r.body_mut().with_config().limit(512 << 20).read_to_vec()?)
     };
     let data = get().with_context(|| format!("downloading {url}"))?;

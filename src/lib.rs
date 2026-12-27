@@ -51,6 +51,7 @@ mod ram_residency;
 pub mod raon;
 pub mod request_log;
 pub mod serve;
+pub mod tls;
 pub mod tokenizer;
 pub mod vision;
 pub mod vulkan;

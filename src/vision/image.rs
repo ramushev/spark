@@ -112,6 +112,7 @@ fn agent() -> ureq::Agent {
 
 fn agent_with(proxy: Option<ureq::Proxy>) -> ureq::Agent {
     let config = ureq::Agent::config_builder()
+        .tls_config(crate::tls::config())
         .timeout_connect(Some(Duration::from_secs(10)))
         .timeout_global(Some(Duration::from_secs(30)))
         // A proxy resolves the hosts it connects to, so the connect-time check cannot see a redirect target through it.

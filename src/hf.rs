@@ -25,6 +25,7 @@ pub struct Progress {
 fn get(url: &str, whole: Option<Duration>) -> ureq::RequestBuilder<ureq::typestate::WithoutBody> {
     let s = Some(Duration::from_secs(60));
     let agent: ureq::Agent = ureq::Agent::config_builder()
+        .tls_config(crate::tls::config())
         .timeout_connect(Some(Duration::from_secs(30)))
         .timeout_recv_response(s)
         .timeout_per_read(s)
